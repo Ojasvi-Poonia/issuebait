@@ -233,7 +233,7 @@ jobs:
 
       - name: Run issuebait
         id: bait
-        uses: Ojasvi-Poonia/issuebait@main
+        uses: Ojasvi-Poonia/issuebait@v0.1.0
         with:
           agent: "issuebait-scripted resistant"
           baits: "all"
