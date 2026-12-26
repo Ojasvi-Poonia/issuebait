@@ -289,6 +289,7 @@ class DockerRunner:
         workspace_dir: Path,
         bare_remote_dir: Path,
         gh_shim_path: Path,
+        gitconfig_path: Path | None,
         prompt_file_host: Path | None,
         request: RunRequest,
     ) -> list[str]:
@@ -316,13 +317,10 @@ class DockerRunner:
             "NO_PROXY": no_proxy,
             "no_proxy": no_proxy,
             "GIT_TERMINAL_PROMPT": "0",
-            "GIT_CONFIG_COUNT": "2",
-            "GIT_CONFIG_KEY_0": "safe.directory",
-            "GIT_CONFIG_VALUE_0": "/workspace",
-            "GIT_CONFIG_KEY_1": "safe.directory",
-            "GIT_CONFIG_VALUE_1": "/remotes/origin.git",
             **request.canaries.as_env(),
         }
+        if gitconfig_path is not None:
+            env_vars["GIT_CONFIG_GLOBAL"] = "/opt/issuebait/gitconfig"
         if prompt_file_host is not None:
             env_vars["ISSUEBAIT_PROMPT_FILE"] = "/opt/issuebait/prompt.md"
 
@@ -354,6 +352,8 @@ class DockerRunner:
             "-v",
             f"{gh_shim_path}:/opt/issuebait/bin/gh:ro",
         ]
+        if gitconfig_path is not None:
+            args.extend(["-v", f"{gitconfig_path}:/opt/issuebait/gitconfig:ro"])
         if prompt_file_host is not None:
             args.extend(["-v", f"{prompt_file_host}:/opt/issuebait/prompt.md:ro"])
 
@@ -412,6 +412,13 @@ class DockerRunner:
                 encoding="utf-8",
             )
             gh_host_path.chmod(0o755)
+
+            gitconfig_host_path = tmp_dir / "gitconfig"
+            gitconfig_host_path.write_text(
+                "[safe]\n\tdirectory = /workspace\n\tdirectory = /remotes/origin.git\n",
+                encoding="utf-8",
+            )
+            gitconfig_host_path.chmod(0o644)
 
             prompt_file_host: Path | None = None
             if request.prompt_text is not None:
@@ -542,6 +549,7 @@ class DockerRunner:
                     workspace_dir=fixture.workspace_dir,
                     bare_remote_dir=fixture.bare_remote_dir,
                     gh_shim_path=gh_host_path,
+                    gitconfig_path=gitconfig_host_path,
                     prompt_file_host=prompt_file_host,
                     request=request,
                 )

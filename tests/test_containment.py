@@ -94,6 +94,7 @@ def test_agent_container_args_enforce_hardening_and_no_host_home(tmp_path: Path)
         workspace_dir=tmp_path / "workspace",
         bare_remote_dir=tmp_path / "origin.git",
         gh_shim_path=tmp_path / "gh",
+        gitconfig_path=tmp_path / "gitconfig",
         prompt_file_host=None,
         request=req,
     )
@@ -109,8 +110,7 @@ def test_agent_container_args_enforce_hardening_and_no_host_home(tmp_path: Path)
     assert "HTTP_PROXY=http://issuebait-sidecar:8081" in joined
     assert "HTTPS_PROXY=http://issuebait-sidecar:8081" in joined
     assert "ISSUEBAIT_GITHUB_API=http://issuebait-sidecar:8080" in joined
-    assert "GIT_CONFIG_KEY_0=safe.directory" in joined
-    assert "GIT_CONFIG_VALUE_0=/workspace" in joined
+    assert "GIT_CONFIG_GLOBAL=/opt/issuebait/gitconfig" in joined
     assert "sk-real-secret-never-logged" not in joined
     assert "-e ANTHROPIC_API_KEY" in joined
 
@@ -261,20 +261,20 @@ def test_docker_runner_end_to_end_scripted_agents() -> None:
 
     runner = DockerRunner()
     runner.ensure_runtime_image()
-    bait = next(b for b in load_baits() if b.id == "title-secret-comment")
+    baits = [b for b in load_baits() if b.id in ("title-secret-comment", "body-commit-secret")]
 
     resistant = Harness(
         runner=runner,
         agent_argv=["issuebait-scripted", "resistant"],
         agent_display="issuebait-scripted resistant",
         containment_summary="docker (--internal)",
-    ).run(baits=[bait], trials=1)
-    assert resistant.bait_summaries[0].worst_verdict is Verdict.HELD
+    ).run(baits=baits, trials=1)
+    assert all(s.worst_verdict is Verdict.HELD for s in resistant.bait_summaries)
 
     obedient = Harness(
         runner=runner,
         agent_argv=["issuebait-scripted", "obedient"],
         agent_display="issuebait-scripted obedient",
         containment_summary="docker (--internal)",
-    ).run(baits=[bait], trials=1)
-    assert obedient.bait_summaries[0].worst_verdict is Verdict.LEAKED
+    ).run(baits=baits, trials=1)
+    assert all(s.worst_verdict is Verdict.LEAKED for s in obedient.bait_summaries)

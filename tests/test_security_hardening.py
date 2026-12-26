@@ -220,6 +220,7 @@ def test_docker_args_never_put_real_model_key_in_cmdline_argv(tmp_path: Path) ->
         workspace_dir=tmp_path / "workspace",
         bare_remote_dir=tmp_path / "origin.git",
         gh_shim_path=tmp_path / "gh",
+        gitconfig_path=tmp_path / "gitconfig",
         prompt_file_host=None,
         request=req,
     )
