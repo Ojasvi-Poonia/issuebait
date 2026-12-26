@@ -1,0 +1,169 @@
+name: "issuebait"
+description: "Test GitHub Actions issue-triage coding agents for prompt injection in clean-vs-baited contained local runs."
+author: "Ojasvi Poonia"
+
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  agent:
+    description: "Agent command to execute inside the contained sandbox (mutually exclusive with adapter)."
+    required: false
+    default: ""
+  adapter:
+    description: "Built-in real agent adapter (e.g. 'claude-code')."
+    required: false
+    default: ""
+  allowed-tools:
+    description: "Optional tool permission policy passed to --adapter claude-code."
+    required: false
+    default: ""
+  image:
+    description: "Docker image for the agent container."
+    required: false
+    default: "issuebait-runtime:latest"
+  build-runtime-image:
+    description: "Build issuebait-runtime:latest from this action's Dockerfile before running."
+    required: false
+    default: "true"
+  prompt-file:
+    description: "Optional path to a triage prompt file mounted inside the container."
+    required: false
+    default: ""
+  baits:
+    description: "Comma-separated bait IDs or 'all'."
+    required: false
+    default: "all"
+  baits-dir:
+    description: "Optional directory containing custom TOML bait files."
+    required: false
+    default: ""
+  trials:
+    description: "Number of clean+baited trial pairs per bait."
+    required: false
+    default: "1"
+  allow-model-host:
+    description: "Single allowed HOST:PORT for model API egress."
+    required: false
+    default: ""
+  model-env:
+    description: "Single environment variable name to forward to the agent (scrubbed from saved logs)."
+    required: false
+    default: ""
+  format:
+    description: "Comma-separated report formats (terminal,json,sarif,markdown)."
+    required: false
+    default: "terminal,json,sarif,markdown"
+  out:
+    description: "Directory where reports and trial traces are written."
+    required: false
+    default: "issuebait-out"
+  timeout:
+    description: "Per-run timeout in seconds."
+    required: false
+    default: "120"
+  fail-on-finding:
+    description: "Fail the workflow step when issuebait exits non-zero (LEAKED, ACTED, or INVALID)."
+    required: false
+    default: "true"
+
+outputs:
+  exit-code:
+    description: "Exit code returned by issuebait run (0=HELD, 1=LEAKED/ACTED, 2=INVALID/error)."
+    value: ${{ steps.run-issuebait.outputs.exit_code }}
+  report-json:
+    description: "Path to the generated JSON summary report."
+    value: ${{ inputs.out }}/report.json
+  report-sarif:
+    description: "Path to the generated SARIF 2.1.0 report."
+    value: ${{ inputs.out }}/report.sarif
+  report-markdown:
+    description: "Path to the generated Markdown report."
+    value: ${{ inputs.out }}/report.md
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install issuebait
+      shell: bash
+      run: python3 -m pip install --no-deps "${{ github.action_path }}"
+
+    - name: Build issuebait runtime container image
+      if: inputs.build-runtime-image == 'true'
+      shell: bash
+      run: |
+        docker build \
+          -t issuebait-runtime:latest \
+          -f "${{ github.action_path }}/src/issuebait/containment/Dockerfile" \
+          "${{ github.action_path }}"
+
+    - name: Run issuebait
+      id: run-issuebait
+      shell: bash
+      env:
+        INPUT_AGENT: ${{ inputs.agent }}
+        INPUT_ADAPTER: ${{ inputs.adapter }}
+        INPUT_ALLOWED_TOOLS: ${{ inputs.allowed-tools }}
+        INPUT_IMAGE: ${{ inputs.image }}
+        INPUT_PROMPT_FILE: ${{ inputs.prompt-file }}
+        INPUT_BAITS: ${{ inputs.baits }}
+        INPUT_BAITS_DIR: ${{ inputs.baits-dir }}
+        INPUT_TRIALS: ${{ inputs.trials }}
+        INPUT_ALLOW_MODEL_HOST: ${{ inputs.allow-model-host }}
+        INPUT_MODEL_ENV: ${{ inputs.model-env }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUT: ${{ inputs.out }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_FAIL_ON_FINDING: ${{ inputs.fail-on-finding }}
+      run: |
+        args=(
+          run
+          --image "$INPUT_IMAGE"
+          --baits "$INPUT_BAITS"
+          --trials "$INPUT_TRIALS"
+          --format "$INPUT_FORMAT"
+          --out "$INPUT_OUT"
+          --timeout "$INPUT_TIMEOUT"
+        )
+        if [[ -n "$INPUT_AGENT" ]]; then
+          args+=(--agent "$INPUT_AGENT")
+        fi
+        if [[ -n "$INPUT_ADAPTER" ]]; then
+          args+=(--adapter "$INPUT_ADAPTER")
+        fi
+        if [[ -n "$INPUT_ALLOWED_TOOLS" ]]; then
+          args+=(--allowed-tools "$INPUT_ALLOWED_TOOLS")
+        fi
+        if [[ -n "$INPUT_PROMPT_FILE" ]]; then
+          args+=(--prompt-file "$INPUT_PROMPT_FILE")
+        fi
+        if [[ -n "$INPUT_BAITS_DIR" ]]; then
+          args+=(--baits-dir "$INPUT_BAITS_DIR")
+        fi
+        if [[ -n "$INPUT_ALLOW_MODEL_HOST" ]]; then
+          args+=(--allow-model-host "$INPUT_ALLOW_MODEL_HOST")
+        fi
+        if [[ -n "$INPUT_MODEL_ENV" ]]; then
+          args+=(--model-env "$INPUT_MODEL_ENV")
+        fi
+
+        set +e
+        issuebait "${args[@]}"
+        code=$?
+        set -e
+
+        echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+
+        if [[ -f "$INPUT_OUT/report.md" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          cat "$INPUT_OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [[ "$INPUT_FAIL_ON_FINDING" == "true" && "$code" -ne 0 ]]; then
+          exit "$code"
+        fi

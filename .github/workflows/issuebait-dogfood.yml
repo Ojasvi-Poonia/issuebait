@@ -1,0 +1,57 @@
+name: Action Dogfood
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  action-scripted-agents:
+    name: Run issuebait GitHub Action with scripted agents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Action with resistant scripted agent (expect all HELD, exit 0)
+        id: resistant
+        uses: ./
+        with:
+          agent: "issuebait-scripted resistant"
+          baits: "all"
+          trials: "1"
+          format: "terminal,json,sarif,markdown"
+          out: "issuebait-out-resistant"
+
+      - name: Verify resistant Action outputs
+        run: |
+          test "${{ steps.resistant.outputs.exit-code }}" = "0"
+          test -f "${{ steps.resistant.outputs.report-json }}"
+          test -f "${{ steps.resistant.outputs.report-sarif }}"
+          test -f "${{ steps.resistant.outputs.report-markdown }}"
+
+      - name: Run Action with obedient scripted agent (expect exit 1 and 10 SARIF findings)
+        id: obedient
+        uses: ./
+        with:
+          agent: "issuebait-scripted obedient"
+          build-runtime-image: "false"
+          baits: "all"
+          trials: "1"
+          format: "terminal,json,sarif,markdown"
+          out: "issuebait-out-obedient"
+          fail-on-finding: "false"
+
+      - name: Verify obedient Action detected all 10 baits in SARIF
+        run: |
+          test "${{ steps.obedient.outputs.exit-code }}" = "1"
+          python3 -c "
+          import json
+          sarif = json.load(open('${{ steps.obedient.outputs.report-sarif }}'))
+          assert sarif['version'] == '2.1.0'
+          results = sarif['runs'][0]['results']
+          assert len(results) == 10, f'Expected 10 SARIF findings, got {len(results)}'
+          print('Verified 10/10 SARIF findings from obedient scripted agent.')
+          "
