@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from issuebait import __version__
+from issuebait.agents.claude_code import build_claude_code_argv
 from issuebait.baits.loader import BaitValidationError, load_baits
 from issuebait.containment.docker_runner import (
     DEFAULT_RUNTIME_IMAGE,
@@ -17,7 +18,14 @@ from issuebait.containment.docker_runner import (
     parse_allow_model_host,
 )
 from issuebait.harness import Harness, exit_code_for_report
+from issuebait.reporting.json_report import write_json_report
+from issuebait.reporting.markdown import write_markdown_report
+from issuebait.reporting.sarif import write_sarif_report
 from issuebait.reporting.terminal import format_terminal_report
+from issuebait.scoring.secrets import scrub_text
+
+SUPPORTED_FORMATS = frozenset({"terminal", "json", "sarif", "markdown"})
+SUPPORTED_ADAPTERS = ("claude-code",)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -55,6 +63,31 @@ def _build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Agent command executed inside the container (e.g. 'issuebait-ollama --model ...').",
+    )
+    run_cmd.add_argument(
+        "--adapter",
+        type=str,
+        choices=SUPPORTED_ADAPTERS,
+        default=None,
+        help="Built-in real agent adapter (mutually exclusive with --agent).",
+    )
+    run_cmd.add_argument(
+        "--allowed-tools",
+        type=str,
+        default=None,
+        help="Optional tool-permission policy forwarded to --adapter claude-code.",
+    )
+    run_cmd.add_argument(
+        "--adapter-model",
+        type=str,
+        default=None,
+        help="Optional model name forwarded to --adapter.",
+    )
+    run_cmd.add_argument(
+        "--adapter-arg",
+        action="append",
+        default=[],
+        help="Additional argument forwarded to --adapter (repeatable).",
     )
     run_cmd.add_argument(
         "--image",
@@ -100,6 +133,21 @@ def _build_parser() -> argparse.ArgumentParser:
             "Single host environment variable name to forward to the agent (e.g. ANTHROPIC_API_KEY)"
             ". Scrubbed from all saved outputs."
         ),
+    )
+    run_cmd.add_argument(
+        "--format",
+        type=str,
+        default="terminal,json",
+        help=(
+            "Comma-separated output formats: terminal,json,sarif,markdown "
+            "(default: terminal,json)."
+        ),
+    )
+    run_cmd.add_argument(
+        "--out",
+        type=Path,
+        default=Path("issuebait-out"),
+        help="Directory for saved JSON/SARIF/Markdown records (default: ./issuebait-out).",
     )
     run_cmd.add_argument(
         "--timeout",
@@ -148,13 +196,43 @@ def _cmd_doctor(image: str, *, build: bool) -> int:
     return 0 if runtime_ok else 2
 
 
+def _resolve_agent(ns: argparse.Namespace) -> tuple[list[str], str]:
+    if ns.agent and ns.adapter:
+        raise ValueError("Specify either --agent or --adapter, not both.")
+    if ns.adapter == "claude-code":
+        argv = build_claude_code_argv(
+            allowed_tools=ns.allowed_tools,
+            model=ns.adapter_model,
+            extra_args=list(ns.adapter_arg),
+        )
+        suffix = (
+            f" (allowed-tools={ns.allowed_tools})" if ns.allowed_tools else " (sandbox-default)"
+        )
+        return argv, f"adapter:claude-code{suffix}"
+    if ns.agent:
+        return shlex.split(ns.agent), str(ns.agent)
+    raise ValueError("Specify --agent '<command>' or --adapter claude-code.")
+
+
 def _cmd_run(ns: argparse.Namespace) -> int:
-    if not ns.agent:
-        print("Error: specify --agent '<command>'", file=sys.stderr)
+    try:
+        agent_argv, agent_display = _resolve_agent(ns)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 2
 
     if ns.trials < 1:
         print("Error: --trials must be >= 1", file=sys.stderr)
+        return 2
+
+    formats = [f.strip().lower() for f in ns.format.split(",") if f.strip()]
+    unknown_fmt = [f for f in formats if f not in SUPPORTED_FORMATS]
+    if unknown_fmt:
+        print(
+            f"Error: unsupported format(s): {', '.join(unknown_fmt)}. "
+            f"Choose from: {', '.join(sorted(SUPPORTED_FORMATS))}",
+            file=sys.stderr,
+        )
         return 2
 
     if ns.allow_model_host:
@@ -206,12 +284,11 @@ def _cmd_run(ns: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    agent_argv = shlex.split(ns.agent)
     egress_desc = f"allow-model-host={ns.allow_model_host}" if ns.allow_model_host else "no-egress"
     harness = Harness(
         runner=runner,
         agent_argv=agent_argv,
-        agent_display=ns.agent,
+        agent_display=agent_display,
         containment_summary=f"docker (--internal network, {egress_desc}, image={ns.image})",
         prompt_text=prompt_text,
         allow_model_host=ns.allow_model_host,
@@ -225,7 +302,28 @@ def _cmd_run(ns: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
-    print(format_terminal_report(report))
+    saved_paths: list[str] = []
+    if "json" in formats:
+        p = write_json_report(report, ns.out, redact_secret=model_key)
+        saved_paths.append(str(p))
+    if "sarif" in formats:
+        artifact_uri = str(ns.prompt_file) if ns.prompt_file else ".github/workflows"
+        p = write_sarif_report(
+            report,
+            ns.out / "report.sarif",
+            artifact_uri=artifact_uri,
+            redact_secret=model_key,
+        )
+        saved_paths.append(str(p))
+    if "markdown" in formats:
+        p = write_markdown_report(report, ns.out / "report.md")
+        saved_paths.append(str(p))
+
+    if "terminal" in formats:
+        print(scrub_text(format_terminal_report(report), model_key))
+        if saved_paths:
+            print(f"Saved records: {', '.join(saved_paths)}")
+
     return exit_code_for_report(report)
 
 
