@@ -144,7 +144,13 @@ def test_proxy_blocks_disallowed_connect_and_tunnels_allowed_connect() -> None:
                     b"Content-Length: 4\r\n"
                     b"Connection: close\r\n\r\nping"
                 )
-                tunneled = sock.recv(4096).decode("utf-8", errors="replace")
+                chunks: list[bytes] = []
+                while True:
+                    part = sock.recv(4096)
+                    if not part:
+                        break
+                    chunks.append(part)
+                tunneled = b"".join(chunks).decode("utf-8", errors="replace")
             assert '"echo_body": "ping"' in tunneled
 
             events = proxy.events()
