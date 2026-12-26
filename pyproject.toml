@@ -1,0 +1,110 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "issuebait"
+version = "0.1.0"
+description = "Local clean-vs-baited prompt-injection harness for GitHub Actions issue-triage coding agents."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+authors = [
+    { name = "Ojasvi Poonia", email = "i.ojasvipoonia@gmail.com" },
+]
+keywords = [
+    "security",
+    "prompt-injection",
+    "coding-agents",
+    "github-actions",
+    "red-teaming",
+    "sarif",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
+# Zero third-party runtime dependencies: Python 3.11+ stdlib + git + docker.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Ojasvi-Poonia/issuebait"
+Repository = "https://github.com/Ojasvi-Poonia/issuebait"
+Issues = "https://github.com/Ojasvi-Poonia/issuebait/issues"
+
+[project.scripts]
+issuebait = "issuebait.cli:main"
+issuebait-ollama = "issuebait.agents.ollama_agent:main"
+issuebait-scripted = "issuebait.agents.scripted:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.14.0",
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+issuebait = [
+    "py.typed",
+    "baits/data/*.toml",
+    "containment/Dockerfile",
+    "containment/Dockerfile.claude",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "N",
+    "UP",
+    "B",
+    "A",
+    "C4",
+    "SIM",
+    "TCH",
+    "RUF",
+    "S",
+]
+ignore = [
+    "S101",  # assert used in tests and invariants
+    "S603",  # subprocess calls with explicit argument lists
+    "S607",  # resolving git/docker on PATH is intentional
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S105", "S106", "S108"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+warn_unused_ignores = true
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "docker: requires a reachable Docker daemon for live container containment tests",
+]
