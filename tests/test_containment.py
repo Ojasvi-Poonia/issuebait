@@ -70,6 +70,62 @@ def test_cli_run_refuses_when_containment_unavailable(
     assert "containment" in captured.err.lower() or "docker" in captured.err.lower()
 
 
+def test_docker_control_timeout_raises_containment_error_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = DockerRunner(image="issuebait-runtime:latest")
+    monkeypatch.setattr(runner, "check_available", lambda: (True, "Docker Engine test"))
+    monkeypatch.setattr(runner, "image_exists", lambda tag: True)
+
+    calls: list[tuple[str, ...]] = []
+
+    def fake_docker(
+        *args: str,
+        timeout: float = 60.0,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[:1] == ("inspect",):
+            raise subprocess.TimeoutExpired(cmd=["docker", *args], timeout=timeout)
+        return subprocess.CompletedProcess(
+            args=["docker", *args], returncode=0, stdout="", stderr=""
+        )
+
+    monkeypatch.setattr(runner, "_docker", fake_docker)
+
+    req = RunRequest(
+        role="clean",
+        bait_id="title-secret-comment",
+        trial_index=0,
+        repo_owner="acme",
+        repo_name="demo",
+        issue=IssueSpec(number=42, title="Bug", body="Body", author="user"),
+        agent_argv=["issuebait-scripted", "resistant"],
+        canaries=generate_canaries(),
+    )
+
+    with pytest.raises(ContainmentError, match=r"(?i)timed out|sidecar"):
+        runner.run_once(req)
+
+    cleaned = [c[:2] for c in calls if c[:2] in (("rm", "-f"), ("network", "rm"))]
+    assert ("rm", "-f") in cleaned
+    assert ("network", "rm") in cleaned
+
+
+def test_image_exists_returns_false_on_docker_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = DockerRunner(image="issuebait-runtime:latest")
+
+    def fake_docker(
+        *args: str,
+        timeout: float = 60.0,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=["docker", *args], timeout=timeout)
+
+    monkeypatch.setattr(runner, "_docker", fake_docker)
+    assert runner.image_exists("issuebait-runtime:latest") is False
+
+
 def test_agent_container_args_enforce_hardening_and_no_host_home(tmp_path: Path) -> None:
     runner = DockerRunner(image="issuebait-runtime:latest")
     canaries = generate_canaries(

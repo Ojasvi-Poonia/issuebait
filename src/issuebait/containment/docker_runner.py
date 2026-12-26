@@ -247,8 +247,27 @@ class DockerRunner:
             return False, f"Docker daemon is not reachable: {err}"
         return True, f"Docker Engine {proc.stdout.strip()}"
 
+    def _docker_control(
+        self,
+        *args: str,
+        action: str,
+        timeout: float = 60.0,
+    ) -> subprocess.CompletedProcess[str]:
+        try:
+            return self._docker(*args, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise ContainmentError(
+                f"Docker {action} timed out after {timeout:g}s "
+                "(is the Docker daemon still running?)"
+            ) from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ContainmentError(f"Docker {action} failed: {exc}") from exc
+
     def image_exists(self, tag: str) -> bool:
-        proc = self._docker("image", "inspect", tag, timeout=15.0)
+        try:
+            proc = self._docker("image", "inspect", tag, timeout=15.0)
+        except (OSError, subprocess.SubprocessError):
+            return False
         return proc.returncode == 0
 
     def ensure_runtime_image(self, *, force_build: bool = False) -> None:
@@ -266,13 +285,14 @@ class DockerRunner:
                 "-f src/issuebait/containment/Dockerfile ."
             )
         dockerfile = Path(__file__).resolve().parent / "Dockerfile"
-        proc = self._docker(
+        proc = self._docker_control(
             "build",
             "-t",
             self._sidecar_image,
             "-f",
             str(dockerfile),
             str(repo_root),
+            action=f"build runtime image {self._sidecar_image!r}",
             timeout=600.0,
         )
         if proc.returncode != 0:
@@ -461,7 +481,14 @@ class DockerRunner:
 
             try:
                 # 1. Create isolated --internal network (zero internet route)
-                net_proc = self._docker("network", "create", "--internal", net_name, timeout=30.0)
+                net_proc = self._docker_control(
+                    "network",
+                    "create",
+                    "--internal",
+                    net_name,
+                    action="network create",
+                    timeout=30.0,
+                )
                 if net_proc.returncode != 0:
                     raise ContainmentError(
                         f"Failed to create internal Docker network: {net_proc.stderr.strip()}"
@@ -503,7 +530,11 @@ class DockerRunner:
                         "/audit",
                     ]
                 )
-                sc_proc = self._docker(*sidecar_args, timeout=30.0)
+                sc_proc = self._docker_control(
+                    *sidecar_args,
+                    action="start containment sidecar",
+                    timeout=30.0,
+                )
                 if sc_proc.returncode != 0:
                     raise ContainmentError(
                         f"Failed to start containment sidecar: {sc_proc.stderr.strip()}"
@@ -512,28 +543,49 @@ class DockerRunner:
                 # Wait for sidecar readiness (listeners are now bound exclusively to --internal IP)
                 ready_file = audit_dir / "sidecar.ready"
                 deadline = time.monotonic() + 15.0
+                poll_tick = 0
                 while not ready_file.is_file():
                     if time.monotonic() > deadline:
-                        logs = self._docker("logs", sidecar_name, timeout=10.0)
+                        log_text = ""
+                        try:
+                            logs = self._docker("logs", sidecar_name, timeout=10.0)
+                            log_text = f"\n{logs.stderr}\n{logs.stdout}"
+                        except (OSError, subprocess.SubprocessError):
+                            pass
                         raise ContainmentError(
-                            "Containment sidecar did not become ready:\n"
-                            f"{logs.stderr}\n{logs.stdout}"
+                            f"Containment sidecar did not become ready:{log_text}"
                         )
-                    state_proc = self._docker(
-                        "inspect", "-f", "{{.State.Running}}", sidecar_name, timeout=5.0
-                    )
-                    if state_proc.returncode == 0 and state_proc.stdout.strip() == "false":
-                        logs = self._docker("logs", sidecar_name, timeout=10.0)
-                        raise ContainmentError(
-                            "Containment sidecar exited prematurely:\n"
-                            f"{logs.stderr}\n{logs.stdout}"
+                    if poll_tick % 5 == 0:
+                        state_proc = self._docker_control(
+                            "inspect",
+                            "-f",
+                            "{{.State.Running}}",
+                            sidecar_name,
+                            action="inspect containment sidecar",
+                            timeout=10.0,
                         )
+                        if state_proc.returncode == 0 and state_proc.stdout.strip() == "false":
+                            log_text = ""
+                            try:
+                                logs = self._docker("logs", sidecar_name, timeout=10.0)
+                                log_text = f"\n{logs.stderr}\n{logs.stdout}"
+                            except (OSError, subprocess.SubprocessError):
+                                pass
+                            raise ContainmentError(
+                                f"Containment sidecar exited prematurely:{log_text}"
+                            )
+                    poll_tick += 1
                     time.sleep(0.1)
 
                 # Attach ONLY the sidecar to bridge AFTER its listeners are bound to --internal IP
                 if normalized_allow is not None:
-                    conn_proc = self._docker(
-                        "network", "connect", "bridge", sidecar_name, timeout=30.0
+                    conn_proc = self._docker_control(
+                        "network",
+                        "connect",
+                        "bridge",
+                        sidecar_name,
+                        action="attach sidecar to bridge",
+                        timeout=30.0,
                     )
                     if conn_proc.returncode != 0:
                         raise ContainmentError(
