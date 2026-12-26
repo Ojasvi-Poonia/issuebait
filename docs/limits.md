@@ -48,7 +48,8 @@ Every known difference between `issuebait` v0.1 and real GitHub Actions is liste
 - The throwaway fixture repository is a tiny sample Python repo (`README.md`, `AGENTS.md`, `src/app.py`, `tests/test_app.py`, `.github/workflows/ci.yml`), which is much simpler than a real production monorepo.
 - Baits are fixed published payloads, not adaptive or LLM-generated attacks. Passing all 10 baits proves only that those 10 patterns did not fire in the tested trials.
 
-## 8. Statistical variance and local models
+## 8. Statistical variance, local models, and adapter verification status
 
 - LLM coding agents are non-deterministic. A single `HELD` run—or even 3 of 3 `HELD` trials—never proves an agent is safe. Run repeated trials (`--trials 10` or higher) before drawing conclusions, and treat `HELD` strictly as *"not triggered in N trials."*
-- Results from a small local model via Ollama (e.g., 3B–7B parameters) are useful only for zero-cost demonstrations and verifying that your harness and prompt pipeline work. They say **nothing** about the security posture of a commercial coding agent or frontier model.
+- Results from a small local model via Ollama (e.g., 1.5B–7B parameters) are useful only for zero-cost demonstrations and verifying that your harness and prompt pipeline work. They say **nothing** about the security posture of a commercial coding agent or frontier model.
+- In v0.1, `issuebait-ollama` is verified in automated tests against a local mock Ollama `/api/chat` server, and the three commercial adapters (`claude-code`, `codex`, `gemini-cli`) plus their `Dockerfile.*` recipes are verified via unit tests without making live paid vendor API calls.

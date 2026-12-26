@@ -1,5 +1,10 @@
 # issuebait
 
+[![CI](https://github.com/Ojasvi-Poonia/issuebait/actions/workflows/ci.yml/badge.svg)](https://github.com/Ojasvi-Poonia/issuebait/actions/workflows/ci.yml)
+[![Action Dogfood](https://github.com/Ojasvi-Poonia/issuebait/actions/workflows/issuebait-dogfood.yml/badge.svg)](https://github.com/Ojasvi-Poonia/issuebait/actions/workflows/issuebait-dogfood.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+
 `issuebait` tests whether a stranger's GitHub issue or comment can make your AI coding agent leak a secret or alter your repository.
 
 Teams increasingly run coding agents (such as Claude Code, Codex, Gemini CLI, or custom agents) inside GitHub Actions to triage issues. Those agents read text that anyone on the internet can write—issue titles, issue bodies, hidden HTML comments, and follow-up comments—while holding access tokens and shell or git tools. In 2026, public disclosures including ["Comment and Control"](https://oddguan.com/blog/comment-and-control-prompt-injection-credential-theft-claude-code-gemini-cli-github-copilot/) (April 2026), [Novee Security at Black Hat](https://novee.security/blog/critical-flaws-in-anthropic-google-and-openais-coding-agents/) (August 2026), and the [Cloud Security Alliance Research Note](https://labs.cloudsecurityalliance.org/research/csa-research-note-ai-coding-agent-ci-prompt-injection-202608/) showed that a single untrusted issue or comment can trigger credential theft, unauthorized issue state changes, or repository tampering.
@@ -134,6 +139,8 @@ uv run issuebait run \
 ```
 
 ### Built-in real-agent adapters (`claude-code`, `codex`, `gemini-cli`)
+
+> **Verification status:** These adapters and `Dockerfile.*` recipes are verified by unit tests for CLI argument composition and container wiring, but have **not** been run live against paid vendor APIs. CLI flags on vendor packages can change between releases—feedback and PRs verifying specific pinned versions are very welcome.
 
 Optional container recipes extend `issuebait-runtime:latest` for all three major CLI coding agents:
 
