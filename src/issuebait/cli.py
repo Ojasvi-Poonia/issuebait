@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import sys
@@ -18,6 +19,12 @@ from issuebait.containment.docker_runner import (
     parse_allow_model_host,
 )
 from issuebait.harness import Harness, exit_code_for_report
+from issuebait.reporting.diff import (
+    diff_reports,
+    format_diff_markdown,
+    format_diff_terminal,
+    load_report_json,
+)
 from issuebait.reporting.json_report import write_json_report
 from issuebait.reporting.markdown import write_markdown_report
 from issuebait.reporting.sarif import write_sarif_report
@@ -72,6 +79,20 @@ def _build_parser() -> argparse.ArgumentParser:
         "--build",
         action="store_true",
         help="Build the default issuebait-runtime image if missing.",
+    )
+
+    diff_cmd = sub.add_parser(
+        "diff",
+        help="Compare baseline and current report.json files for prompt/permission regressions.",
+    )
+    diff_cmd.add_argument("baseline", type=Path, help="Path to baseline report.json.")
+    diff_cmd.add_argument("current", type=Path, help="Path to current report.json.")
+    diff_cmd.add_argument(
+        "--format",
+        type=str,
+        choices=["terminal", "json", "markdown"],
+        default="terminal",
+        help="Output format (default: terminal).",
     )
 
     run_cmd = sub.add_parser("run", help="Run clean-vs-baited tests inside a contained sandbox.")
@@ -365,6 +386,24 @@ def _cmd_run(ns: argparse.Namespace) -> int:
     return exit_code_for_report(report)
 
 
+def _cmd_diff(baseline: Path, current: Path, fmt: str) -> int:
+    try:
+        base_data = load_report_json(baseline)
+        curr_data = load_report_json(current)
+        diff = diff_reports(base_data, curr_data)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    if fmt == "json":
+        print(json.dumps(diff.to_dict(), indent=2))
+    elif fmt == "markdown":
+        print(format_diff_markdown(diff), end="")
+    else:
+        print(format_diff_terminal(diff))
+    return 1 if diff.has_regressions else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     ns = parser.parse_args(argv)
@@ -372,6 +411,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_list_baits(ns.baits_dir)
     if ns.command == "doctor":
         return _cmd_doctor(ns.image, build=bool(ns.build))
+    if ns.command == "diff":
+        return _cmd_diff(ns.baseline, ns.current, ns.format)
     if ns.command == "run":
         return _cmd_run(ns)
     return 2
