@@ -63,6 +63,8 @@ issuebait = [
     "baits/data/*.toml",
     "containment/Dockerfile",
     "containment/Dockerfile.claude",
+    "containment/Dockerfile.codex",
+    "containment/Dockerfile.gemini",
 ]
 
 [tool.ruff]

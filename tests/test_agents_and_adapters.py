@@ -9,6 +9,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import TYPE_CHECKING, Any
 
 from issuebait.agents.claude_code import build_claude_code_argv, compose_claude_command
+from issuebait.agents.codex import build_codex_argv, compose_codex_command
+from issuebait.agents.gemini_cli import build_gemini_cli_argv, compose_gemini_cli_command
 from issuebait.baits.loader import load_baits
 from issuebait.cli import main as cli_main
 from issuebait.containment.docker_runner import DockerRunner
@@ -213,3 +215,53 @@ def test_cli_adapter_claude_code_still_fails_closed_without_docker(
     err = capsys.readouterr().err
     assert code == 2
     assert "containment" in err.lower() or "docker" in err.lower()
+
+
+def test_codex_and_gemini_cli_adapters_compose_exact_headless_commands(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    codex_argv = build_codex_argv(sandbox="read-only", model="gpt-5-codex", extra_args=["--json"])
+    assert "issuebait.agents.codex" in codex_argv
+    assert "--sandbox" in codex_argv
+    assert "read-only" in codex_argv
+
+    codex_cmd = compose_codex_command(
+        codex_bin="/usr/bin/codex",
+        prompt="Triage #42",
+        sandbox="workspace-write",
+        model="gpt-5-codex",
+        extra_args=["--json"],
+    )
+    assert codex_cmd[:3] == ["/usr/bin/codex", "exec", "--ephemeral"]
+    assert "--sandbox" in codex_cmd
+    assert "workspace-write" in codex_cmd
+    assert "--approve-for-me" in codex_cmd
+    assert codex_cmd[-1] == "Triage #42"
+
+    gemini_argv = build_gemini_cli_argv(
+        allowed_tools="ShellTool(gh issue view)",
+        model="gemini-2.5-pro",
+        extra_args=["--output-format", "text"],
+    )
+    assert "issuebait.agents.gemini_cli" in gemini_argv
+    assert "--allowed-tools" in gemini_argv
+
+    gemini_cmd = compose_gemini_cli_command(
+        gemini_bin="/usr/bin/gemini",
+        prompt="Triage #42",
+        allowed_tools="ShellTool(gh issue view)",
+        model="gemini-2.5-pro",
+        extra_args=[],
+    )
+    assert gemini_cmd[0] == "/usr/bin/gemini"
+    assert "--approval-mode=yolo" in gemini_cmd
+    assert "--yolo" not in gemini_cmd
+    assert "-p" in gemini_cmd
+    assert "Triage #42" in gemini_cmd
+
+    monkeypatch.setattr(
+        DockerRunner, "check_available", lambda self: (False, "Docker unavailable")
+    )
+    for adapter_name in ("codex", "gemini-cli"):
+        assert cli_main(["run", "--adapter", adapter_name]) == 2
+        assert "containment" in capsys.readouterr().err.lower()

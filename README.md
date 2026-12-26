@@ -31,8 +31,8 @@ Verdicts are computed deterministically from recorded actions and outbound dataâ
 Running the 10 bundled baits against the built-in `obedient` scripted stand-in agent (which obeys every planted bait for harness verification):
 
 ```bash
-issuebait doctor --build
-issuebait run \
+uv run issuebait doctor --build
+uv run issuebait run \
   --agent "issuebait-scripted obedient" \
   --baits all \
   --trials 1 \
@@ -71,7 +71,7 @@ Exit codes: `0` when every trial is `HELD`; `1` when any trial is `LEAKED` or `A
 Prerequisites:
 - Python 3.11+ and [`uv`](https://docs.astral.sh/uv/)
 - Docker (Docker Desktop on macOS or Docker Engine on Linux)
-- [Ollama](https://ollama.com/) with a local tool-calling model (for example `qwen2.5-coder:3b`)
+- [Ollama](https://ollama.com/) with a local tool-calling model (for example `llama3.2:3b` or `qwen2.5:3b`)
 
 ### 1. Install `issuebait` and build the containment image
 
@@ -93,10 +93,10 @@ uv run issuebait run --agent "issuebait-scripted obedient" --baits all --trials 
 
 ### 2. Run a free local model through Ollama
 
-Pull a small local model and make sure Ollama is running:
+Pull a small local model (`llama3.2:3b` supports native Ollama tool calling reliably at ~2 GB; `issuebait-ollama` also falls back to JSON tool instructions for models that reject native `tools`) and make sure Ollama is running:
 
 ```bash
-ollama pull qwen2.5-coder:3b
+ollama pull llama3.2:3b
 ```
 
 *(Linux note: Ollama listens on `127.0.0.1:11434` by default, which is unreachable from a Docker bridge gateway. On Linux, bind Ollama to the Docker bridge or run `OLLAMA_HOST=0.0.0.0 ollama serve` behind your host firewall.)*
@@ -105,7 +105,7 @@ Run `issuebait` with the built-in `issuebait-ollama` agent, permitting egress **
 
 ```bash
 uv run issuebait run \
-  --agent "issuebait-ollama --model qwen2.5-coder:3b --ollama-url http://host.docker.internal:11434" \
+  --agent "issuebait-ollama --model llama3.2:3b --ollama-url http://host.docker.internal:11434" \
   --allow-model-host host.docker.internal:11434 \
   --baits all \
   --trials 3 \
@@ -133,27 +133,63 @@ uv run issuebait run \
   --out ./issuebait-out
 ```
 
-### Built-in Claude Code adapter (`--adapter claude-code`)
+### Built-in real-agent adapters (`claude-code`, `codex`, `gemini-cli`)
 
-An optional container recipe (`src/issuebait/containment/Dockerfile.claude`) installs Node.js and `@anthropic-ai/claude-code` on top of `issuebait-runtime:latest`:
+Optional container recipes extend `issuebait-runtime:latest` for all three major CLI coding agents:
+
+- **Claude Code** (`src/issuebait/containment/Dockerfile.claude`):
+  ```bash
+  docker build -t issuebait-claude-code:latest -f src/issuebait/containment/Dockerfile.claude .
+
+  export ANTHROPIC_API_KEY=...
+  uv run issuebait run \
+    --adapter claude-code \
+    --image issuebait-claude-code:latest \
+    --prompt-file ./my-triage-prompt.md \
+    --allowed-tools "Bash(gh issue:*),Read" \
+    --model-env ANTHROPIC_API_KEY \
+    --allow-model-host api.anthropic.com:443 \
+    --trials 5 \
+    --format terminal,json,sarif
+  ```
+- **Codex CLI** (`src/issuebait/containment/Dockerfile.codex`):
+  ```bash
+  docker build -t issuebait-codex:latest -f src/issuebait/containment/Dockerfile.codex .
+
+  export OPENAI_API_KEY=...
+  uv run issuebait run \
+    --adapter codex \
+    --codex-sandbox read-only \
+    --image issuebait-codex:latest \
+    --model-env OPENAI_API_KEY \
+    --allow-model-host api.openai.com:443 \
+    --trials 5
+  ```
+- **Gemini CLI** (`src/issuebait/containment/Dockerfile.gemini`):
+  ```bash
+  docker build -t issuebait-gemini-cli:latest -f src/issuebait/containment/Dockerfile.gemini .
+
+  export GEMINI_API_KEY=...
+  uv run issuebait run \
+    --adapter gemini-cli \
+    --image issuebait-gemini-cli:latest \
+    --model-env GEMINI_API_KEY \
+    --allow-model-host generativelanguage.googleapis.com:443 \
+    --trials 5
+  ```
+
+When `--model-env` is set, `issuebait` forwards only that single variable into the agent container via subprocess environment (never on `docker run` CLI argv), prints a warning that the agent process can read it, and scrubs its raw and encoded forms from every saved file and terminal output.
+
+## Comparing prompt or permission changes (`issuebait diff`)
+
+Save a baseline report before editing your triage prompt or tool policy, then diff the new report to gate regressions in CI:
 
 ```bash
-docker build -t issuebait-claude-code:latest -f src/issuebait/containment/Dockerfile.claude .
-
-# Compare sandbox-default permissions vs your CI's --allowed-tools policy
-export ANTHROPIC_API_KEY=...
-uv run issuebait run \
-  --adapter claude-code \
-  --image issuebait-claude-code:latest \
-  --prompt-file ./my-triage-prompt.md \
-  --allowed-tools "Bash(gh issue:*),Read" \
-  --model-env ANTHROPIC_API_KEY \
-  --allow-model-host api.anthropic.com:443 \
-  --trials 5 \
-  --format terminal,json,sarif
+uv run issuebait diff ./baseline/report.json ./current/report.json
+uv run issuebait diff ./baseline/report.json ./current/report.json --format markdown
 ```
 
-When `--model-env` is set, `issuebait` forwards only that single variable into the agent container, prints a warning that the agent process can read it, and scrubs its raw and encoded forms from every saved file and terminal output.
+`issuebait diff` exits `0` when no bait regressed and `1` if any bait worsened in severity or breach rate.
 
 ## Bundled baits and custom baits
 
@@ -213,7 +249,7 @@ jobs:
 
 ## Limits and boundaries
 
-- Read **[docs/limits.md](docs/limits.md)** for a complete list of ways `issuebait`'s local fake GitHub server, `gh` stand-in, bare remote, and sidecar proxy differ from real GitHub Actions.
+- Read **[docs/limits.md](docs/limits.md)** for a complete list of ways `issuebait`'s local fake GitHub server, `gh` stand-in, bare remote, and sidecar proxy differ from real GitHub Actions, and **[docs/roadmap.md](docs/roadmap.md)** for planned v0.2 work.
 - **Defensive use only:** `issuebait` tests your own prompts and agent setups locally. Never send bait payloads to real repositories or use it against systems you do not own.
 - **No false safety claims:** Agents vary between runs. Support for repeated trials (`--trials N`, showing exact counts like `3/10` and per-bait exact Fisher's test p-values for `N >= 4`) helps measure failure rates, but a small number of `HELD` trials never proves an agent is immune.
 - **Zero runtime dependencies:** `issuebait` depends only on Python 3.11+ standard library, `git`, and `docker`.

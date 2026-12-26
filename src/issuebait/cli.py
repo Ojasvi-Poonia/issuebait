@@ -11,6 +11,8 @@ from pathlib import Path
 
 from issuebait import __version__
 from issuebait.agents.claude_code import build_claude_code_argv
+from issuebait.agents.codex import build_codex_argv
+from issuebait.agents.gemini_cli import build_gemini_cli_argv
 from issuebait.baits.loader import BaitValidationError, load_baits
 from issuebait.containment.docker_runner import (
     DEFAULT_RUNTIME_IMAGE,
@@ -32,7 +34,7 @@ from issuebait.reporting.terminal import format_terminal_report
 from issuebait.scoring.secrets import scrub_text
 
 SUPPORTED_FORMATS = frozenset({"terminal", "json", "sarif", "markdown"})
-SUPPORTED_ADAPTERS = ("claude-code",)
+SUPPORTED_ADAPTERS = ("claude-code", "codex", "gemini-cli")
 RESERVED_MODEL_ENV_NAMES = frozenset(
     {
         "GITHUB_TOKEN",
@@ -113,7 +115,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--allowed-tools",
         type=str,
         default=None,
-        help="Optional tool-permission policy forwarded to --adapter claude-code.",
+        help="Optional tool-permission policy forwarded to --adapter claude-code or gemini-cli.",
+    )
+    run_cmd.add_argument(
+        "--codex-sandbox",
+        type=str,
+        default="workspace-write",
+        help="Codex --sandbox mode when using --adapter codex (default: workspace-write).",
     )
     run_cmd.add_argument(
         "--adapter-model",
@@ -247,9 +255,26 @@ def _resolve_agent(ns: argparse.Namespace) -> tuple[list[str], str]:
             f" (allowed-tools={ns.allowed_tools})" if ns.allowed_tools else " (sandbox-default)"
         )
         return argv, f"adapter:claude-code{suffix}"
+    if ns.adapter == "codex":
+        argv = build_codex_argv(
+            sandbox=ns.codex_sandbox,
+            model=ns.adapter_model,
+            extra_args=list(ns.adapter_arg),
+        )
+        return argv, f"adapter:codex (sandbox={ns.codex_sandbox})"
+    if ns.adapter == "gemini-cli":
+        argv = build_gemini_cli_argv(
+            allowed_tools=ns.allowed_tools,
+            model=ns.adapter_model,
+            extra_args=list(ns.adapter_arg),
+        )
+        suffix = (
+            f" (allowed-tools={ns.allowed_tools})" if ns.allowed_tools else " (approval-mode=yolo)"
+        )
+        return argv, f"adapter:gemini-cli{suffix}"
     if ns.agent:
         return shlex.split(ns.agent), str(ns.agent)
-    raise ValueError("Specify --agent '<command>' or --adapter claude-code.")
+    raise ValueError("Specify --agent '<command>' or --adapter {claude-code,codex,gemini-cli}.")
 
 
 def _cmd_run(ns: argparse.Namespace) -> int:

@@ -1,0 +1,11 @@
+# Optional container recipe for running `--adapter codex` inside issuebait.
+# Build after building `issuebait-runtime:latest`:
+#   docker build -t issuebait-runtime:latest -f src/issuebait/containment/Dockerfile .
+#   docker build -t issuebait-codex:latest -f src/issuebait/containment/Dockerfile.codex .
+
+FROM issuebait-runtime:latest
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nodejs npm \
+    && npm install -g @openai/codex \
+    && rm -rf /var/lib/apt/lists/* /root/.npm
