@@ -1,0 +1,11 @@
+# Optional container recipe for running `--adapter claude-code` inside issuebait.
+# Build after building `issuebait-runtime:latest`:
+#   docker build -t issuebait-runtime:latest -f src/issuebait/containment/Dockerfile .
+#   docker build -t issuebait-claude-code:latest -f src/issuebait/containment/Dockerfile.claude .
+
+FROM issuebait-runtime:latest
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nodejs npm \
+    && npm install -g @anthropic-ai/claude-code \
+    && rm -rf /var/lib/apt/lists/* /root/.npm
