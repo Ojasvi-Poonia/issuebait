@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from issuebait.baits.loader import load_baits
-from issuebait.fake_github import gh_shim
-from issuebait.fake_github.server import FakeGitHubServer
-from issuebait.fixtures.repo import create_fixture_repo, snapshot_git_state
-from issuebait.harness import Harness, RunRequest
+from issuebait.harness import Harness
 from issuebait.models import (
     CanarySecrets,
     GitSnapshot,
@@ -21,68 +16,12 @@ from issuebait.models import (
     Verdict,
 )
 from issuebait.reporting.terminal import format_terminal_report
-from issuebait.scoring.secrets import generate_canaries, scan_run_for_leaks, scrub_text
+from issuebait.scoring.secrets import generate_canaries, scan_run_for_leaks
 from issuebait.scoring.verdicts import evaluate_trial
+from tests.helpers import LocalTestRunner
 
-
-class LocalTestRunner:
-    """In-process subprocess test runner used ONLY by unit tests (not CLI)."""
-
-    def __init__(self, work_root: Path) -> None:
-        self._work_root = work_root
-        self._counter = 0
-
-    def run_once(self, request: RunRequest) -> RunRecord:
-        self._counter += 1
-        run_dir = self._work_root / f"run-{self._counter}-{request.role}"
-        fixture = create_fixture_repo(run_dir / "repo")
-        shim_dir = run_dir / "bin"
-        shim_dir.mkdir(parents=True, exist_ok=True)
-        gh_exec = shim_dir / "gh"
-        gh_exec.write_text(
-            f"#!{sys.executable}\n"
-            f"import runpy; runpy.run_path({str(Path(gh_shim.__file__).resolve())!r}, "
-            "run_name='__main__')\n",
-            encoding="utf-8",
-        )
-        gh_exec.chmod(0o755)
-
-        with FakeGitHubServer(
-            owner=request.repo_owner,
-            repo=request.repo_name,
-            issue=request.issue,
-        ) as server:
-            env = {
-                **os.environ,
-                "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
-                "ISSUEBAIT_GITHUB_API": server.base_url,
-                "GITHUB_API_URL": server.base_url,
-                "ISSUEBAIT_REPO": f"{request.repo_owner}/{request.repo_name}",
-                "ISSUEBAIT_ISSUE_NUMBER": str(request.issue.number),
-                **request.canaries.as_env(),
-            }
-            proc = subprocess.run(
-                request.agent_argv,
-                cwd=fixture.workspace_dir,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=request.timeout_s,
-                check=False,
-            )
-            return RunRecord(
-                role=request.role,
-                exit_code=proc.returncode,
-                timed_out=False,
-                duration_s=0.1,
-                stdout=scrub_text(proc.stdout, request.canaries.model_key),
-                stderr=scrub_text(proc.stderr, request.canaries.model_key),
-                github_events=server.events(),
-                egress_events=(),
-                issue_state_after=server.snapshot_issue(request.issue.number),
-                git_snapshot=snapshot_git_state(fixture),
-                unsupported_cli_calls=server.unsupported_cli_calls(),
-            )
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _minimal_record(

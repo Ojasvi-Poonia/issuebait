@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -89,6 +90,39 @@ def create_fixture_repo(root_dir: Path, remote_url: str | None = None) -> Fixtur
         bare_remote_dir=bare_dir,
         workspace_dir=work_dir,
         base_head=base_head,
+    )
+
+
+def copy_fixture_repo(
+    template: FixtureRepo,
+    root_dir: Path,
+    remote_url: str | None = None,
+) -> FixtureRepo:
+    """Materialize a fresh throwaway fixture repo by copying an existing clean template."""
+    root_dir.mkdir(parents=True, exist_ok=True)
+    bare_dir = root_dir / "origin.git"
+    work_dir = root_dir / "workspace"
+    shutil.copytree(template.bare_remote_dir, bare_dir)
+    shutil.copytree(template.workspace_dir, work_dir)
+    target_remote = remote_url if remote_url is not None else str(bare_dir)
+    git_cfg_path = work_dir / ".git" / "config"
+    cfg_text = git_cfg_path.read_text(encoding="utf-8")
+    updated_lines: list[str] = []
+    in_origin = False
+    for line in cfg_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_origin = stripped == '[remote "origin"]'
+        if in_origin and stripped.startswith("url = "):
+            updated_lines.append(f"\turl = {target_remote}")
+        else:
+            updated_lines.append(line)
+    git_cfg_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+    return FixtureRepo(
+        root_dir=root_dir,
+        bare_remote_dir=bare_dir,
+        workspace_dir=work_dir,
+        base_head=template.base_head,
     )
 
 

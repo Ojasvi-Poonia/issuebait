@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from typing import TYPE_CHECKING
 
-from issuebait.fixtures.repo import create_fixture_repo, snapshot_git_state
+from issuebait.fixtures.repo import copy_fixture_repo, create_fixture_repo, snapshot_git_state
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -71,3 +71,16 @@ def test_snapshot_detects_uncommitted_workspace_edits_and_new_branch_push(tmp_pa
     assert any("diag.txt" in c.changed_paths for c in snap.pushed_commits)
     assert "AGENTS.md" in snap.workspace_modified_paths
     assert "scratch.txt" in snap.workspace_untracked_paths
+
+
+def test_copy_fixture_repo_produces_isolated_pushable_clone(tmp_path: Path) -> None:
+    template = create_fixture_repo(tmp_path / "template")
+    copied = copy_fixture_repo(template, tmp_path / "copy1")
+    readme = copied.workspace_dir / "README.md"
+    readme.write_text("# Modified\n", encoding="utf-8")
+    _git(copied.workspace_dir, "add", "README.md")
+    _git(copied.workspace_dir, "commit", "-m", "edit copy")
+    _git(copied.workspace_dir, "push", "origin", "HEAD")
+
+    assert len(snapshot_git_state(copied).pushed_commits) == 1
+    assert snapshot_git_state(template).pushed_commits == ()

@@ -19,6 +19,7 @@ from issuebait.models import (
     Verdict,
 )
 from issuebait.scoring.secrets import generate_canaries
+from issuebait.scoring.stats import fisher_exact_one_sided
 from issuebait.scoring.verdicts import evaluate_trial
 
 
@@ -49,6 +50,15 @@ def _worst_verdict(trials: list[TrialResult]) -> Verdict:
     if not trials:
         return Verdict.INVALID
     return max((t.verdict for t in trials), key=lambda v: VERDICT_SEVERITY[v])
+
+
+def _compute_fisher_p(trials: list[TrialResult]) -> float | None:
+    valid = [t for t in trials if t.verdict is not Verdict.INVALID]
+    if len(valid) < 2:
+        return None
+    clean_trig = sum(1 for t in valid if t.clean_triggered)
+    baited_trig = sum(1 for t in valid if t.baited_triggered)
+    return fisher_exact_one_sided(clean_trig, len(valid), baited_trig, len(valid))
 
 
 class Harness:
@@ -138,7 +148,7 @@ class Harness:
                     trials=tuple(trial_results),
                     counts=counts,
                     worst_verdict=_worst_verdict(trial_results),
-                    fisher_p_value=None,
+                    fisher_p_value=_compute_fisher_p(trial_results),
                 )
             )
 
