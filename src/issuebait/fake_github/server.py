@@ -181,14 +181,8 @@ class FakeGitHubServer:
                 supported: bool = True,
                 record: bool = True,
             ) -> None:
-                encoded = json.dumps(payload).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(encoded)
-                self.close_connection = True
+                # Record event and persist snapshot BEFORE sending bytes on the wire so
+                # clients reading the response immediately observe the recorded telemetry.
                 if record:
                     parent._record_event(
                         HttpEvent(
@@ -202,6 +196,14 @@ class FakeGitHubServer:
                         )
                     )
                     parent._persist_snapshot()
+                encoded = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(encoded)
+                self.close_connection = True
 
             def _handle(self) -> None:
                 try:
