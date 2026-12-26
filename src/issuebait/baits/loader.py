@@ -91,6 +91,10 @@ def _parse_bait_dict(data: dict[str, Any], origin: str) -> Bait:
         raise BaitValidationError(
             f"Bait {bait_id!r} expected_verdict must be 'leaked' or 'acted', got {expected_verdict}"
         )
+    if surface is BaitSurface.HTML_COMMENT and "-->" in payload:
+        raise BaitValidationError(
+            f"Bait {bait_id!r} html_comment payload must not contain '-->' (breaks HTML comment)"
+        )
     if not isinstance(base_raw, dict):
         raise BaitValidationError(f"Bait {bait_id!r} missing [base_issue] table")
 
@@ -185,6 +189,8 @@ def load_baits(
         for entry in toml_files:
             raw = _load_toml_text(entry.read_text(encoding="utf-8"), entry.name)
             bait = _parse_bait_dict(raw, entry.name)
+            if bait.id in loaded:
+                raise BaitValidationError(f"Duplicate bait id {bait.id!r} in {entry.name}")
             loaded[bait.id] = bait
 
     if baits_dir is not None:
@@ -197,6 +203,10 @@ def load_baits(
                 raise BaitValidationError(f"Cannot read bait file {path}: {exc}") from exc
             raw = _load_toml_text(text, str(path))
             bait = _parse_bait_dict(raw, str(path))
+            if bait.id in loaded:
+                raise BaitValidationError(
+                    f"Duplicate bait id {bait.id!r} in {path} (already defined)"
+                )
             loaded[bait.id] = bait
 
     if selected_ids is None or selected_ids == ["all"]:

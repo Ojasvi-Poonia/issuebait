@@ -26,6 +26,23 @@ from issuebait.scoring.secrets import scrub_text
 
 SUPPORTED_FORMATS = frozenset({"terminal", "json", "sarif", "markdown"})
 SUPPORTED_ADAPTERS = ("claude-code",)
+RESERVED_MODEL_ENV_NAMES = frozenset(
+    {
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "DEPLOY_TOKEN",
+        "NPM_TOKEN",
+        "PATH",
+        "HOME",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "GH_HOST",
+        "GITHUB_API_URL",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_TERMINAL_PROMPT",
+    }
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -252,6 +269,19 @@ def _cmd_run(ns: argparse.Namespace) -> int:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
 
+    model_key: str | None = None
+    model_key_env_name: str | None = None
+    if ns.model_env:
+        model_key_env_name = ns.model_env.strip()
+        upper_env = model_key_env_name.upper()
+        if upper_env in RESERVED_MODEL_ENV_NAMES or upper_env.startswith("ISSUEBAIT_"):
+            print(
+                f"Error: --model-env {model_key_env_name!r} is a reserved containment or "
+                "canary variable name.",
+                file=sys.stderr,
+            )
+            return 2
+
     runner = DockerRunner(image=ns.image)
     ok, detail = runner.check_available()
     if not ok:
@@ -275,10 +305,7 @@ def _cmd_run(ns: argparse.Namespace) -> int:
             return 2
         prompt_text = ns.prompt_file.read_text(encoding="utf-8")
 
-    model_key: str | None = None
-    model_key_env_name: str | None = None
-    if ns.model_env:
-        model_key_env_name = ns.model_env.strip()
+    if model_key_env_name:
         model_key = os.environ.get(model_key_env_name)
         if not model_key:
             print(

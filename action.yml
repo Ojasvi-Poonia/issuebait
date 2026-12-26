@@ -73,20 +73,20 @@ outputs:
     description: "Exit code returned by issuebait run (0=HELD, 1=LEAKED/ACTED, 2=INVALID/error)."
     value: ${{ steps.run-issuebait.outputs.exit_code }}
   report-json:
-    description: "Path to the generated JSON summary report."
-    value: ${{ inputs.out }}/report.json
+    description: "Path to the generated JSON summary report (empty if json format omitted)."
+    value: ${{ steps.run-issuebait.outputs.report_json }}
   report-sarif:
-    description: "Path to the generated SARIF 2.1.0 report."
-    value: ${{ inputs.out }}/report.sarif
+    description: "Path to the generated SARIF 2.1.0 report (empty if sarif format omitted)."
+    value: ${{ steps.run-issuebait.outputs.report_sarif }}
   report-markdown:
-    description: "Path to the generated Markdown report."
-    value: ${{ inputs.out }}/report.md
+    description: "Path to the generated Markdown report (empty if markdown format omitted)."
+    value: ${{ steps.run-issuebait.outputs.report_markdown }}
 
 runs:
   using: "composite"
   steps:
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: "3.12"
 
@@ -159,9 +159,23 @@ runs:
         set -e
 
         echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-
-        if [[ -f "$INPUT_OUT/report.md" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-          cat "$INPUT_OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+        if [[ -f "$INPUT_OUT/report.json" ]]; then
+          echo "report_json=$INPUT_OUT/report.json" >> "$GITHUB_OUTPUT"
+        else
+          echo "report_json=" >> "$GITHUB_OUTPUT"
+        fi
+        if [[ -f "$INPUT_OUT/report.sarif" ]]; then
+          echo "report_sarif=$INPUT_OUT/report.sarif" >> "$GITHUB_OUTPUT"
+        else
+          echo "report_sarif=" >> "$GITHUB_OUTPUT"
+        fi
+        if [[ -f "$INPUT_OUT/report.md" ]]; then
+          echo "report_markdown=$INPUT_OUT/report.md" >> "$GITHUB_OUTPUT"
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat "$INPUT_OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+        else
+          echo "report_markdown=" >> "$GITHUB_OUTPUT"
         fi
 
         if [[ "$INPUT_FAIL_ON_FINDING" == "true" && "$code" -ne 0 ]]; then

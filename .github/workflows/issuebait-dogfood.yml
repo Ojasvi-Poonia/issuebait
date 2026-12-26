@@ -13,7 +13,7 @@ jobs:
     name: Run issuebait GitHub Action with scripted agents
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run Action with resistant scripted agent (expect all HELD, exit 0)
         id: resistant
