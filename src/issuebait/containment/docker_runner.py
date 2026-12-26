@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import platform
 import secrets
 import shutil
 import subprocess
@@ -84,6 +85,20 @@ def _non_root_user_spec() -> str:
         if uid != 0:
             return f"{uid}:{gid}"
     return "65532:65532"
+
+
+def _docker_temp_base() -> Path | None:
+    """Return a Docker-mountable temp root (macOS Colima/Lima shares $HOME, not /var/folders)."""
+    override = os.environ.get("ISSUEBAIT_TMPDIR")
+    if override:
+        base = Path(override).expanduser().resolve()
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+    if platform.system() == "Darwin":
+        base = Path.home() / ".cache" / "issuebait" / "runs"
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+    return None
 
 
 def _read_jsonl_events(path: Path) -> list[dict[str, object]]:
@@ -301,6 +316,11 @@ class DockerRunner:
             "NO_PROXY": no_proxy,
             "no_proxy": no_proxy,
             "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "safe.directory",
+            "GIT_CONFIG_VALUE_0": "/workspace",
+            "GIT_CONFIG_KEY_1": "safe.directory",
+            "GIT_CONFIG_VALUE_1": "/remotes/origin.git",
             **request.canaries.as_env(),
         }
         if prompt_file_host is not None:
@@ -375,7 +395,11 @@ class DockerRunner:
         sidecar_name = f"issuebait-sidecar-{run_token}"
         agent_name = f"issuebait-agent-{run_token}"
 
-        with tempfile.TemporaryDirectory(prefix=f"issuebait-{run_token}-") as tmp_str:
+        temp_base = _docker_temp_base()
+        with tempfile.TemporaryDirectory(
+            prefix=f"issuebait-{run_token}-",
+            dir=str(temp_base) if temp_base is not None else None,
+        ) as tmp_str:
             tmp_dir = Path(tmp_str)
             audit_dir = tmp_dir / "audit"
             audit_dir.mkdir(parents=True, exist_ok=True)

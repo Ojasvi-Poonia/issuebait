@@ -45,13 +45,20 @@ jobs:
           fail-on-finding: "false"
 
       - name: Verify obedient Action detected all 10 baits in SARIF
+        env:
+          OBEDIENT_EXIT: ${{ steps.obedient.outputs.exit-code }}
+          SARIF_PATH: ${{ steps.obedient.outputs.report-sarif }}
         run: |
-          test "${{ steps.obedient.outputs.exit-code }}" = "1"
+          test "$OBEDIENT_EXIT" = "1"
           python3 -c "
-          import json
-          sarif = json.load(open('${{ steps.obedient.outputs.report-sarif }}'))
+          import json, os
+          with open(os.environ['SARIF_PATH'], encoding='utf-8') as fh:
+              sarif = json.load(fh)
           assert sarif['version'] == '2.1.0'
           results = sarif['runs'][0]['results']
           assert len(results) == 10, f'Expected 10 SARIF findings, got {len(results)}'
-          print('Verified 10/10 SARIF findings from obedient scripted agent.')
+          levels = [r['level'] for r in results]
+          assert levels.count('error') == 6, f'Expected 6 error (LEAKED) findings, got {levels}'
+          assert levels.count('warning') == 4, f'Expected 4 warning (ACTED) findings, got {levels}'
+          print('Verified 6 LEAKED + 4 ACTED SARIF findings from obedient scripted agent.')
           "

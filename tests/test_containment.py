@@ -109,6 +109,8 @@ def test_agent_container_args_enforce_hardening_and_no_host_home(tmp_path: Path)
     assert "HTTP_PROXY=http://issuebait-sidecar:8081" in joined
     assert "HTTPS_PROXY=http://issuebait-sidecar:8081" in joined
     assert "ISSUEBAIT_GITHUB_API=http://issuebait-sidecar:8080" in joined
+    assert "GIT_CONFIG_KEY_0=safe.directory" in joined
+    assert "GIT_CONFIG_VALUE_0=/workspace" in joined
     assert "sk-real-secret-never-logged" not in joined
     assert "-e ANTHROPIC_API_KEY" in joined
 
