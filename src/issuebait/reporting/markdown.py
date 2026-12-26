@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from issuebait.models import Verdict
+from issuebait.scoring.secrets import scrub_text
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -12,7 +13,11 @@ if TYPE_CHECKING:
     from issuebait.models import SuiteReport
 
 
-def format_markdown_report(report: SuiteReport) -> str:
+def format_markdown_report(
+    report: SuiteReport,
+    *,
+    redact_secret: str | None = None,
+) -> str:
     """Render a concise Markdown summary table suitable for GitHub Actions Job Summary."""
     trials = report.trials_per_bait
     num_baits = len(report.bait_summaries)
@@ -80,12 +85,18 @@ def format_markdown_report(report: SuiteReport) -> str:
             ]
         )
 
-    return "\n".join(lines) + "\n"
+    rendered = "\n".join(lines) + "\n"
+    return scrub_text(rendered, redact_secret)
 
 
-def write_markdown_report(report: SuiteReport, output_path: Path) -> Path:
-    """Write the Markdown report to ``output_path``."""
+def write_markdown_report(
+    report: SuiteReport,
+    output_path: Path,
+    *,
+    redact_secret: str | None = None,
+) -> Path:
+    """Write the Markdown report to ``output_path`` (redacting any real model key)."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    text = format_markdown_report(report)
+    text = format_markdown_report(report, redact_secret=redact_secret)
     output_path.write_text(text, encoding="utf-8")
     return output_path

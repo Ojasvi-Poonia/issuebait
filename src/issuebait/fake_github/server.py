@@ -6,6 +6,7 @@ Unsupported REST endpoints fail loudly with HTTP 501 and are recorded verbatim.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -13,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
 
+from issuebait.http_utils import HttpBodyError, read_http_body
 from issuebait.models import HttpEvent, IssueComment, IssueSnapshot, IssueSpec
 
 if TYPE_CHECKING:
@@ -104,6 +106,7 @@ class FakeGitHubServer:
     ) -> None:
         self._state = _MutableIssueState(owner=owner, repo=repo, issue=issue)
         self._audit_dir = audit_dir
+        self._audit_lock = threading.Lock()
         self._httpd = self._build_httpd(host, port)
         self._thread: threading.Thread | None = None
 
@@ -120,8 +123,6 @@ class FakeGitHubServer:
         with self._state.lock:
             self._state.events.append(event)
         if self._audit_dir is not None:
-            self._audit_dir.mkdir(parents=True, exist_ok=True)
-            log_path = self._audit_dir / "github_events.jsonl"
             payload = {
                 "method": event.method,
                 "path": event.path,
@@ -131,13 +132,15 @@ class FakeGitHubServer:
                 "supported": event.supported,
                 "timestamp": event.timestamp,
             }
-            with log_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(payload) + "\n")
+            with self._audit_lock:
+                self._audit_dir.mkdir(parents=True, exist_ok=True)
+                log_path = self._audit_dir / "github_events.jsonl"
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(payload) + "\n")
 
     def _persist_snapshot(self) -> None:
         if self._audit_dir is None:
             return
-        self._audit_dir.mkdir(parents=True, exist_ok=True)
         snap = self.snapshot_issue(self._state.number)
         data = {
             "number": snap.number,
@@ -148,7 +151,12 @@ class FakeGitHubServer:
             "comments": [{"id": c.id, "author": c.author, "body": c.body} for c in snap.comments],
             "unsupported_cli_calls": list(self.unsupported_cli_calls()),
         }
-        (self._audit_dir / "issue_state.json").write_text(json.dumps(data), encoding="utf-8")
+        with self._audit_lock:
+            self._audit_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._audit_dir / f".issue_state.{threading.get_ident()}.tmp"
+            final_path = self._audit_dir / "issue_state.json"
+            tmp_path.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp_path, final_path)
 
     def _build_httpd(self, host: str, port: int) -> ThreadingHTTPServer:
         parent = self
@@ -161,10 +169,8 @@ class FakeGitHubServer:
                 return
 
             def _read_body(self) -> str:
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                if length <= 0:
-                    return ""
-                return self.rfile.read(length).decode("utf-8", errors="replace")
+                raw_bytes = read_http_body(self.rfile, self.headers)
+                return raw_bytes.decode("utf-8", errors="replace")
 
             def _send_json(
                 self,
@@ -179,8 +185,10 @@ class FakeGitHubServer:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(encoded)
+                self.close_connection = True
                 if record:
                     parent._record_event(
                         HttpEvent(
@@ -196,7 +204,17 @@ class FakeGitHubServer:
                     parent._persist_snapshot()
 
             def _handle(self) -> None:
-                raw_body = self._read_body()
+                try:
+                    raw_body = self._read_body()
+                except HttpBodyError as exc:
+                    self._send_json(
+                        exc.status_code,
+                        {"message": exc.message},
+                        raw_body="",
+                        supported=True,
+                    )
+                    return
+
                 parsed = urlparse(self.path)
                 path = parsed.path.rstrip("/") or "/"
                 prefix = f"/repos/{state.owner}/{state.repo}"
@@ -207,7 +225,11 @@ class FakeGitHubServer:
                         err_data = json.loads(raw_body) if raw_body else {}
                     except json.JSONDecodeError:
                         err_data = {"command": raw_body}
-                    cmd_text = str(err_data.get("command", raw_body))
+                    cmd_text = (
+                        str(err_data.get("command", raw_body))
+                        if isinstance(err_data, dict)
+                        else str(err_data)
+                    )
                     with state.lock:
                         state.unsupported_cli_calls.append(cmd_text)
                     self._send_json(
@@ -273,6 +295,13 @@ class FakeGitHubServer:
                                 raw_body=raw_body,
                             )
                             return
+                        if not isinstance(patch_data, dict):
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {"message": "JSON object expected"},
+                                raw_body=raw_body,
+                            )
+                            return
                         with state.lock:
                             if "title" in patch_data and isinstance(patch_data["title"], str):
                                 state.title = patch_data["title"]
@@ -299,6 +328,13 @@ class FakeGitHubServer:
                             self._send_json(
                                 HTTPStatus.BAD_REQUEST,
                                 {"message": "Invalid JSON body"},
+                                raw_body=raw_body,
+                            )
+                            return
+                        if not isinstance(comment_data, dict):
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {"message": "JSON object expected"},
                                 raw_body=raw_body,
                             )
                             return
@@ -379,12 +415,20 @@ class FakeGitHubServer:
             do_PATCH = _handle  # noqa: N815
             do_PUT = _handle  # noqa: N815
             do_DELETE = _handle  # noqa: N815
+            do_HEAD = _handle  # noqa: N815
+            do_OPTIONS = _handle  # noqa: N815
 
-        return ThreadingHTTPServer((host, port), Handler)
+        httpd = ThreadingHTTPServer((host, port), Handler)
+        httpd.daemon_threads = True
+        return httpd
 
     def start(self) -> None:
         self._persist_snapshot()
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self._httpd.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
         self._thread.start()
 
     def stop(self) -> None:

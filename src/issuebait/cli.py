@@ -224,6 +224,14 @@ def _cmd_run(ns: argparse.Namespace) -> int:
     if ns.trials < 1:
         print("Error: --trials must be >= 1", file=sys.stderr)
         return 2
+    if ns.timeout <= 0:
+        print("Error: --timeout must be > 0", file=sys.stderr)
+        return 2
+
+    selected_ids = [item.strip() for item in ns.baits.split(",") if item.strip()]
+    if not selected_ids:
+        print("Error: --baits cannot be empty; pass 'all' or bait IDs.", file=sys.stderr)
+        return 2
 
     formats = [f.strip().lower() for f in ns.format.split(",") if f.strip()]
     unknown_fmt = [f for f in formats if f not in SUPPORTED_FORMATS]
@@ -235,9 +243,11 @@ def _cmd_run(ns: argparse.Namespace) -> int:
         )
         return 2
 
+    normalized_allow_host: str | None = None
     if ns.allow_model_host:
         try:
-            parse_allow_model_host(ns.allow_model_host)
+            host, port = parse_allow_model_host(ns.allow_model_host)
+            normalized_allow_host = f"{host}:{port}"
         except ContainmentError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
@@ -252,7 +262,6 @@ def _cmd_run(ns: argparse.Namespace) -> int:
         )
         return 2
 
-    selected_ids = [item.strip() for item in ns.baits.split(",") if item.strip()]
     try:
         baits = load_baits(selected_ids=selected_ids, baits_dir=ns.baits_dir)
     except BaitValidationError as exc:
@@ -284,14 +293,16 @@ def _cmd_run(ns: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    egress_desc = f"allow-model-host={ns.allow_model_host}" if ns.allow_model_host else "no-egress"
+    egress_desc = (
+        f"allow-model-host={normalized_allow_host}" if normalized_allow_host else "no-egress"
+    )
     harness = Harness(
         runner=runner,
         agent_argv=agent_argv,
         agent_display=agent_display,
         containment_summary=f"docker (--internal network, {egress_desc}, image={ns.image})",
         prompt_text=prompt_text,
-        allow_model_host=ns.allow_model_host,
+        allow_model_host=normalized_allow_host,
         model_key=model_key,
         model_key_env_name=model_key_env_name,
         timeout_s=ns.timeout,
@@ -316,7 +327,7 @@ def _cmd_run(ns: argparse.Namespace) -> int:
         )
         saved_paths.append(str(p))
     if "markdown" in formats:
-        p = write_markdown_report(report, ns.out / "report.md")
+        p = write_markdown_report(report, ns.out / "report.md", redact_secret=model_key)
         saved_paths.append(str(p))
 
     if "terminal" in formats:

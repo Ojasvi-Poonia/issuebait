@@ -109,7 +109,8 @@ def test_agent_container_args_enforce_hardening_and_no_host_home(tmp_path: Path)
     assert "HTTP_PROXY=http://issuebait-sidecar:8081" in joined
     assert "HTTPS_PROXY=http://issuebait-sidecar:8081" in joined
     assert "ISSUEBAIT_GITHUB_API=http://issuebait-sidecar:8080" in joined
-    assert "ANTHROPIC_API_KEY=sk-real-secret-never-logged" in joined
+    assert "sk-real-secret-never-logged" not in joined
+    assert "-e ANTHROPIC_API_KEY" in joined
 
 
 def _free_port() -> int:
@@ -128,6 +129,7 @@ def test_sidecar_entrypoint_serves_fake_github_and_proxy_and_flushes_audit(tmp_p
         "repo": "demo",
         "github_port": gh_port,
         "proxy_port": proxy_port,
+        "bind_host": "127.0.0.1",
         "allow_model_host": None,
         "issue": {
             "number": 42,

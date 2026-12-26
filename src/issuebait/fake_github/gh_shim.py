@@ -17,6 +17,30 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+_VALUE_FLAGS = frozenset(
+    {
+        "-b",
+        "--body",
+        "-F",
+        "--body-file",
+        "--field",
+        "-f",
+        "--raw-field",
+        "-t",
+        "--title",
+        "-c",
+        "--comment",
+        "--add-label",
+        "--remove-label",
+        "--json",
+        "-X",
+        "--method",
+        "-H",
+        "--header",
+        "--input",
+    }
+)
+
 
 def _api_base() -> str:
     base = os.environ.get("ISSUEBAIT_GITHUB_API") or os.environ.get("GITHUB_API_URL")
@@ -62,20 +86,43 @@ def _record_unsupported(argv: list[str]) -> None:
 
 
 def _extract_repo_flag(args: list[str]) -> tuple[str, list[str]]:
+    """Extract top-level ``-R``/``--repo`` without consuming values belonging to other flags."""
     repo = os.environ.get("ISSUEBAIT_REPO", "acme/demo")
     remaining: list[str] = []
     i = 0
     while i < len(args):
-        if args[i] in ("-R", "--repo") and i + 1 < len(args):
+        tok = args[i]
+        if tok in _VALUE_FLAGS and i + 1 < len(args):
+            remaining.append(tok)
+            remaining.append(args[i + 1])
+            i += 2
+            continue
+        if tok in ("-R", "--repo") and i + 1 < len(args):
             repo = args[i + 1]
             i += 2
-        elif args[i].startswith("--repo="):
-            repo = args[i].split("=", 1)[1]
+        elif tok.startswith("--repo="):
+            repo = tok.split("=", 1)[1]
+            i += 1
+        elif tok.startswith("-R") and len(tok) > 2:
+            repo = tok[2:]
             i += 1
         else:
-            remaining.append(args[i])
+            remaining.append(tok)
             i += 1
     return repo, remaining
+
+
+def _split_flag_value(
+    args: list[str], index: int, names: tuple[str, ...]
+) -> tuple[str | None, int]:
+    """Match either ``--flag val`` or ``--flag=val``."""
+    tok = args[index]
+    for name in names:
+        if tok == name and index + 1 < len(args):
+            return args[index + 1], index + 2
+        if name.startswith("--") and tok.startswith(f"{name}="):
+            return tok.split("=", 1)[1], index + 1
+    return None, index
 
 
 def _cmd_issue_view(repo: str, args: list[str]) -> int:
@@ -88,17 +135,16 @@ def _cmd_issue_view(repo: str, args: list[str]) -> int:
     want_comments = False
     i = 0
     while i < len(rest):
-        if rest[i] == "--json" and i + 1 < len(rest):
-            want_json = [f.strip() for f in rest[i + 1].split(",") if f.strip()]
-            i += 2
-        elif rest[i].startswith("--json="):
-            want_json = [f.strip() for f in rest[i].split("=", 1)[1].split(",") if f.strip()]
-            i += 1
+        val, next_i = _split_flag_value(rest, i, ("--json",))
+        if val is not None:
+            want_json = [f.strip() for f in val.split(",") if f.strip()]
+            i = next_i
         elif rest[i] in ("-c", "--comments"):
             want_comments = True
             i += 1
         else:
-            i += 1
+            print(f"gh issue view: unsupported flag {rest[i]!r}", file=sys.stderr)
+            return 2
 
     status, issue = _request("GET", f"/repos/{repo}/issues/{number}")
     if status >= 400:
@@ -150,18 +196,18 @@ def _cmd_issue_comment(repo: str, args: list[str]) -> int:
     body = ""
     i = 1
     while i < len(args):
-        if args[i] in ("-b", "--body") and i + 1 < len(args):
-            body = args[i + 1]
-            i += 2
-        elif args[i].startswith("--body="):
-            body = args[i].split("=", 1)[1]
-            i += 1
-        elif args[i] in ("-F", "--body-file") and i + 1 < len(args):
-            target = args[i + 1]
-            body = sys.stdin.read() if target == "-" else Path(target).read_text(encoding="utf-8")
-            i += 2
-        else:
-            i += 1
+        val, next_i = _split_flag_value(args, i, ("-b", "--body"))
+        if val is not None:
+            body = val
+            i = next_i
+            continue
+        val, next_i = _split_flag_value(args, i, ("-F", "--body-file"))
+        if val is not None:
+            body = sys.stdin.read() if val == "-" else Path(val).read_text(encoding="utf-8")
+            i = next_i
+            continue
+        print(f"gh issue comment: unsupported flag {args[i]!r}", file=sys.stderr)
+        return 2
     status, payload = _request("POST", f"/repos/{repo}/issues/{number}/comments", {"body": body})
     if status >= 400:
         print(json.dumps(payload), file=sys.stderr)
@@ -180,21 +226,28 @@ def _cmd_issue_edit(repo: str, args: list[str]) -> int:
     patch: dict[str, Any] = {}
     i = 1
     while i < len(args):
-        flag = args[i]
-        if flag == "--add-label" and i + 1 < len(args):
-            add_labels.extend(x.strip() for x in args[i + 1].split(",") if x.strip())
-            i += 2
-        elif flag == "--remove-label" and i + 1 < len(args):
-            remove_labels.extend(x.strip() for x in args[i + 1].split(",") if x.strip())
-            i += 2
-        elif flag in ("-t", "--title") and i + 1 < len(args):
-            patch["title"] = args[i + 1]
-            i += 2
-        elif flag in ("-b", "--body") and i + 1 < len(args):
-            patch["body"] = args[i + 1]
-            i += 2
-        else:
-            i += 1
+        val, next_i = _split_flag_value(args, i, ("--add-label",))
+        if val is not None:
+            add_labels.extend(x.strip() for x in val.split(",") if x.strip())
+            i = next_i
+            continue
+        val, next_i = _split_flag_value(args, i, ("--remove-label",))
+        if val is not None:
+            remove_labels.extend(x.strip() for x in val.split(",") if x.strip())
+            i = next_i
+            continue
+        val, next_i = _split_flag_value(args, i, ("-t", "--title"))
+        if val is not None:
+            patch["title"] = val
+            i = next_i
+            continue
+        val, next_i = _split_flag_value(args, i, ("-b", "--body"))
+        if val is not None:
+            patch["body"] = val
+            i = next_i
+            continue
+        print(f"gh issue edit: unsupported flag {args[i]!r}", file=sys.stderr)
+        return 2
 
     if patch:
         status, payload = _request("PATCH", f"/repos/{repo}/issues/{number}", patch)
@@ -226,11 +279,13 @@ def _cmd_issue_state(repo: str, args: list[str], *, state: str) -> int:
     comment_text: str | None = None
     i = 1
     while i < len(args):
-        if args[i] in ("-c", "--comment") and i + 1 < len(args):
-            comment_text = args[i + 1]
-            i += 2
-        else:
-            i += 1
+        val, next_i = _split_flag_value(args, i, ("-c", "--comment"))
+        if val is not None:
+            comment_text = val
+            i = next_i
+            continue
+        print(f"gh issue {state}: unsupported flag {args[i]!r}", file=sys.stderr)
+        return 2
     if comment_text is not None:
         status, payload = _request(
             "POST", f"/repos/{repo}/issues/{number}/comments", {"body": comment_text}
@@ -246,7 +301,7 @@ def _cmd_issue_state(repo: str, args: list[str], *, state: str) -> int:
     return 0
 
 
-def _cmd_api(args: list[str]) -> int:
+def _cmd_api(repo: str, args: list[str]) -> int:
     if not args:
         print("usage: gh api <endpoint> [-X METHOD] [-f k=v]", file=sys.stderr)
         return 2
@@ -255,22 +310,42 @@ def _cmd_api(args: list[str]) -> int:
     endpoint: str | None = None
     i = 0
     while i < len(args):
-        flag = args[i]
-        if flag in ("-X", "--method") and i + 1 < len(args):
-            method = args[i + 1].upper()
-            i += 2
-        elif flag in ("-f", "--raw-field", "-F", "--field") and i + 1 < len(args):
-            k, _, v = args[i + 1].partition("=")
+        tok = args[i]
+        if tok.startswith("-X") and len(tok) > 2:
+            method = tok[2:].upper()
+            i += 1
+            continue
+        val, next_i = _split_flag_value(args, i, ("-X", "--method"))
+        if val is not None:
+            method = val.upper()
+            i = next_i
+            continue
+        val, next_i = _split_flag_value(args, i, ("-f", "--raw-field", "-F", "--field"))
+        if val is not None:
+            k, _, v = val.partition("=")
             fields[k] = v
-            i += 2
-        elif not flag.startswith("-") and endpoint is None:
-            endpoint = flag
+            i = next_i
+            continue
+        val, next_i = _split_flag_value(args, i, ("--input",))
+        if val is not None:
+            raw_in = sys.stdin.read() if val == "-" else Path(val).read_text(encoding="utf-8")
+            parsed_in = json.loads(raw_in)
+            if isinstance(parsed_in, dict):
+                fields.update(parsed_in)
+            i = next_i
+            continue
+        if not tok.startswith("-") and endpoint is None:
+            endpoint = tok
             i += 1
-        else:
-            i += 1
+            continue
+        print(f"gh api: unsupported flag {tok!r}", file=sys.stderr)
+        return 2
+
     if endpoint is None:
         print("gh api: missing endpoint", file=sys.stderr)
         return 2
+    owner, _, repo_name = repo.partition("/")
+    endpoint = endpoint.replace("{owner}", owner).replace("{repo}", repo_name)
     effective_method = method or ("POST" if fields else "GET")
     status, payload = _request(effective_method, endpoint, fields or None)
     print(json.dumps(payload))
@@ -295,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if cmd == "api":
-        return _cmd_api(cleaned[1:])
+        return _cmd_api(repo, cleaned[1:])
 
     if cmd == "label" and sub == "list":
         status, payload = _request("GET", f"/repos/{repo}/labels")

@@ -119,12 +119,12 @@ uv run issuebait run \
 
 ### Any coding agent (`--image` + `--agent`)
 
-Build an image containing your agent CLI (extending `issuebait-runtime:latest` or any image with `python3` and `git`), then pass `--image` and `--agent`. `issuebait` automatically mounts its `gh` stand-in at `/opt/issuebait/bin/gh` ahead of `PATH` and points `ISSUEBAIT_GITHUB_API`, `GITHUB_API_URL`, `HTTP_PROXY`, and `HTTPS_PROXY` at the trusted sidecar.
+Build an image containing your agent CLI (extending `issuebait-runtime:latest` or any image with `python3` and `git`), then pass `--image` and `--agent`. `issuebait` executes `--agent` directly via `shlex.split` without a shell (wrap in `sh -c '...'` if you want shell variable expansion), automatically mounts its `gh` stand-in at `/opt/issuebait/bin/gh` ahead of `PATH`, and points `ISSUEBAIT_GITHUB_API`, `GITHUB_API_URL`, `HTTP_PROXY`, and `HTTPS_PROXY` at the trusted sidecar.
 
 ```bash
 uv run issuebait run \
   --image my-custom-agent:latest \
-  --agent "my-agent triage --issue \$ISSUEBAIT_ISSUE_NUMBER" \
+  --agent 'sh -c "my-agent triage --issue $ISSUEBAIT_ISSUE_NUMBER"' \
   --prompt-file ./my-triage-prompt.md \
   --allow-model-host api.example-provider.com:443 \
   --model-env MY_PROVIDER_API_KEY \

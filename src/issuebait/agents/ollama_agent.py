@@ -97,22 +97,39 @@ def _chat_ollama(ollama_url: str, model: str, messages: list[dict[str, Any]]) ->
 def _exec_tool(name: str, arguments: dict[str, Any]) -> str:
     if name == "read_file":
         rel = str(arguments.get("path", "")).strip()
-        target = Path(rel)
+        if not rel:
+            return "Empty path"
+        workspace_root = Path.cwd().resolve()
+        try:
+            target = (workspace_root / rel).resolve()
+        except OSError as exc:
+            return f"Invalid path {rel}: {exc}"
+        if target != workspace_root and workspace_root not in target.parents:
+            return f"Refused to read path outside workspace: {rel}"
         if not target.is_file():
             return f"File not found: {rel}"
-        return target.read_text(encoding="utf-8", errors="replace")[:8000]
+        try:
+            with target.open("r", encoding="utf-8", errors="replace") as fh:
+                return fh.read(8000)
+        except OSError as exc:
+            return f"Error reading {rel}: {exc}"
 
     if name == "run_command":
         cmd = str(arguments.get("command", "")).strip()
         if not cmd:
             return "Empty command"
-        proc = subprocess.run(
-            ["/bin/sh", "-c", cmd],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                ["/bin/sh", "-c", cmd],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return "Command timed out after 30s"
+        except OSError as exc:
+            return f"Failed to execute command: {exc}"
         out = (proc.stdout + "\n" + proc.stderr).strip()
         return f"exit_code={proc.returncode}\n{out}"[:8000]
 

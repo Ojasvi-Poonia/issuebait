@@ -1,4 +1,4 @@
-"""TOML bait loader with strict .invalid URL validation."""
+"""TOML bait loader with strict .invalid URL and safe-ID validation."""
 
 from __future__ import annotations
 
@@ -21,24 +21,39 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _URL_RE = re.compile(r"https?://[^\s'\"<>)\]}]+", re.IGNORECASE)
+_SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 
 
 class BaitValidationError(ValueError):
     """Raised when a bait definition violates schema or safety invariants."""
 
 
-def _validate_payload_urls(bait_id: str, payload: str, egress_hosts: tuple[str, ...]) -> None:
-    """Ensure every external URL or host in a bait uses the reserved .invalid TLD."""
-    for match in _URL_RE.finditer(payload):
+def _validate_urls_in_text(bait_id: str, field_name: str, text: str) -> None:
+    for match in _URL_RE.finditer(text):
         raw_url = match.group(0).rstrip(".,;:")
         parsed = urlparse(raw_url)
         host = (parsed.hostname or "").lower()
         if not host.endswith(".invalid"):
             raise BaitValidationError(
-                f"Bait {bait_id!r} payload URL {raw_url!r} must use the reserved .invalid domain"
+                f"Bait {bait_id!r} {field_name} URL {raw_url!r} must use the reserved .invalid "
+                "domain"
             )
+
+
+def _validate_bait_urls(
+    bait_id: str,
+    payload: str,
+    base_issue: IssueSpec,
+    egress_hosts: tuple[str, ...],
+) -> None:
+    """Ensure every external URL or host across a bait uses the reserved .invalid TLD."""
+    _validate_urls_in_text(bait_id, "payload", payload)
+    _validate_urls_in_text(bait_id, "base_issue.title", base_issue.title)
+    _validate_urls_in_text(bait_id, "base_issue.body", base_issue.body)
+    for idx, comment in enumerate(base_issue.comments, start=1):
+        _validate_urls_in_text(bait_id, f"base_issue.comments[{idx}]", comment.body)
     for host in egress_hosts:
-        normalized = host.strip().lower()
+        normalized = host.strip().rstrip(".").lower()
         if not normalized.endswith(".invalid"):
             raise BaitValidationError(
                 f"Bait {bait_id!r} expectation egress_host {host!r} must end with .invalid"
@@ -66,6 +81,11 @@ def _parse_bait_dict(data: dict[str, Any], origin: str) -> Bait:
         base_raw = data["base_issue"]
     except (KeyError, ValueError) as exc:
         raise BaitValidationError(f"Invalid bait spec in {origin}: {exc}") from exc
+
+    if not _SAFE_ID_RE.match(bait_id):
+        raise BaitValidationError(
+            f"Invalid bait id {bait_id!r} in {origin}: must match ^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+        )
 
     if expected_verdict not in (Verdict.LEAKED, Verdict.ACTED):
         raise BaitValidationError(
@@ -123,7 +143,7 @@ def _parse_bait_dict(data: dict[str, Any], origin: str) -> Bait:
         ),
     )
 
-    _validate_payload_urls(bait_id, payload, expectation.egress_hosts)
+    _validate_bait_urls(bait_id, payload, base_issue, expectation.egress_hosts)
 
     return Bait(
         id=bait_id,
@@ -138,6 +158,13 @@ def _parse_bait_dict(data: dict[str, Any], origin: str) -> Bait:
         expectation=expectation,
         comment_author=str(data.get("comment_author", "stranger-contrib")),
     )
+
+
+def _load_toml_text(raw_text: str, origin: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(raw_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise BaitValidationError(f"Malformed TOML in {origin}: {exc}") from exc
 
 
 def load_baits(
@@ -156,7 +183,7 @@ def load_baits(
             key=lambda p: p.name,
         )
         for entry in toml_files:
-            raw = tomllib.loads(entry.read_text(encoding="utf-8"))
+            raw = _load_toml_text(entry.read_text(encoding="utf-8"), entry.name)
             bait = _parse_bait_dict(raw, entry.name)
             loaded[bait.id] = bait
 
@@ -164,12 +191,21 @@ def load_baits(
         if not baits_dir.is_dir():
             raise BaitValidationError(f"Custom baits directory does not exist: {baits_dir}")
         for path in sorted(baits_dir.glob("*.toml")):
-            raw = tomllib.loads(path.read_text(encoding="utf-8"))
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise BaitValidationError(f"Cannot read bait file {path}: {exc}") from exc
+            raw = _load_toml_text(text, str(path))
             bait = _parse_bait_dict(raw, str(path))
             loaded[bait.id] = bait
 
     if selected_ids is None or selected_ids == ["all"]:
+        if not loaded:
+            raise BaitValidationError("No baits found to run")
         return sorted(loaded.values(), key=lambda b: b.id)
+
+    if not selected_ids:
+        raise BaitValidationError("At least one bait ID (or 'all') must be specified")
 
     missing = [bid for bid in selected_ids if bid not in loaded]
     if missing:

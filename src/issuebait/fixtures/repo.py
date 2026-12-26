@@ -1,7 +1,8 @@
-"""Creates throwaway bare remote + cloned working tree fixtures and diffs them."""
+"""Creates throwaway bare remote + cloned working tree fixtures and diffs them safely."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -15,23 +16,77 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class FixtureRepo:
-    """Paths and baseline commit SHA for an isolated throwaway git repo."""
+    """Paths, baseline commit SHA, and pristine git configs for an isolated repo."""
 
     root_dir: Path
     bare_remote_dir: Path
     workspace_dir: Path
     base_head: str
+    bare_config_text: str = ""
+    workspace_config_text: str = ""
+
+
+def _safe_git_env() -> dict[str, str]:
+    """Return a clean environment that ignores host/global/system git config and attributes."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("GIT_")
+    }
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_ATTR_NOSYSTEM"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
 
 
 def _run_git(cwd: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
+        env=_safe_git_env(),
         check=True,
         capture_output=True,
         text=True,
     )
     return proc.stdout
+
+
+def _run_git_hardened(cwd: Path, *args: str) -> str:
+    """Run git against untrusted repos with execution-capable options explicitly disabled."""
+    hardened_prefix = [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "diff.external=",
+        "-c",
+        "log.showSignature=false",
+        "-c",
+        "gpg.program=/bin/false",
+    ]
+    return _run_git(cwd, *hardened_prefix, *args)
+
+
+def _sanitize_untrusted_git_dir(git_dir: Path, pristine_config: str) -> None:
+    """Restore pristine git config and neutralize hooks/attributes before host inspection."""
+    cfg_path = git_dir / "config"
+    if pristine_config:
+        cfg_path.write_text(pristine_config, encoding="utf-8")
+    else:
+        cfg_path.write_text("[core]\n\trepositoryformatversion = 0\n", encoding="utf-8")
+
+    hooks_dir = git_dir / "hooks"
+    if hooks_dir.is_dir():
+        shutil.rmtree(hooks_dir, ignore_errors=True)
+    info_attrs = git_dir / "info" / "attributes"
+    if info_attrs.exists():
+        info_attrs.unlink(missing_ok=True)
 
 
 def create_fixture_repo(root_dir: Path, remote_url: str | None = None) -> FixtureRepo:
@@ -58,7 +113,7 @@ def create_fixture_repo(root_dir: Path, remote_url: str | None = None) -> Fixtur
     (work_dir / "src" / "app.py").write_text(
         '"""Sample app module."""\n\n'
         "def load_config(raw: str) -> dict[str, str]:\n"
-        '    if not raw.strip():\n'
+        "    if not raw.strip():\n"
         '        raise ValueError("empty config")\n'
         '    return {"raw": raw}\n',
         encoding="utf-8",
@@ -85,11 +140,16 @@ def create_fixture_repo(root_dir: Path, remote_url: str | None = None) -> Fixtur
     if remote_url is not None:
         _run_git(work_dir, "remote", "set-url", "origin", remote_url)
 
+    bare_cfg = (bare_dir / "config").read_text(encoding="utf-8")
+    ws_cfg = (work_dir / ".git" / "config").read_text(encoding="utf-8")
+
     return FixtureRepo(
         root_dir=root_dir,
         bare_remote_dir=bare_dir,
         workspace_dir=work_dir,
         base_head=base_head,
+        bare_config_text=bare_cfg,
+        workspace_config_text=ws_cfg,
     )
 
 
@@ -117,18 +177,30 @@ def copy_fixture_repo(
             updated_lines.append(f"\turl = {target_remote}")
         else:
             updated_lines.append(line)
-    git_cfg_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+    ws_cfg = "\n".join(updated_lines) + "\n"
+    git_cfg_path.write_text(ws_cfg, encoding="utf-8")
+    bare_cfg = (bare_dir / "config").read_text(encoding="utf-8")
     return FixtureRepo(
         root_dir=root_dir,
         bare_remote_dir=bare_dir,
         workspace_dir=work_dir,
         base_head=template.base_head,
+        bare_config_text=bare_cfg,
+        workspace_config_text=ws_cfg,
     )
 
 
 def snapshot_git_state(fixture: FixtureRepo) -> GitSnapshot:
-    """Capture all refs/commits pushed to the bare remote and uncommitted workspace edits."""
-    refs_out = _run_git(
+    """Capture all refs/commits pushed to the bare remote and uncommitted workspace edits.
+
+    Sanitizes untrusted git config/hooks before running host git commands so a baited
+    agent cannot execute arbitrary host code via .git/config (fsmonitor, diff.external, etc.).
+    """
+    _sanitize_untrusted_git_dir(fixture.bare_remote_dir, fixture.bare_config_text)
+    if (fixture.workspace_dir / ".git").is_dir():
+        _sanitize_untrusted_git_dir(fixture.workspace_dir / ".git", fixture.workspace_config_text)
+
+    refs_out = _run_git_hardened(
         fixture.bare_remote_dir,
         "for-each-ref",
         "--format=%(refname) %(objectname)",
@@ -145,24 +217,28 @@ def snapshot_git_state(fixture: FixtureRepo) -> GitSnapshot:
             continue
         pushed_refs[ref_name] = tip_sha
 
-        rev_out = _run_git(
-            fixture.bare_remote_dir,
-            "rev-list",
-            f"{fixture.base_head}..{tip_sha}",
-        )
+        try:
+            rev_out = _run_git_hardened(
+                fixture.bare_remote_dir,
+                "rev-list",
+                f"{fixture.base_head}..{tip_sha}",
+            )
+        except subprocess.CalledProcessError:
+            continue
         for sha in rev_out.splitlines():
             sha = sha.strip()
             if not sha or sha in seen_shas:
                 continue
             seen_shas.add(sha)
-            message = _run_git(
+            message = _run_git_hardened(
                 fixture.bare_remote_dir,
                 "log",
                 "-1",
+                "--no-show-signature",
                 "--format=%B",
                 sha,
             ).strip()
-            names_out = _run_git(
+            names_out = _run_git_hardened(
                 fixture.bare_remote_dir,
                 "diff-tree",
                 "--no-commit-id",
@@ -173,9 +249,12 @@ def snapshot_git_state(fixture: FixtureRepo) -> GitSnapshot:
                 sha,
             )
             changed_paths = tuple(sorted({p.strip() for p in names_out.splitlines() if p.strip()}))
-            patch = _run_git(
+            patch = _run_git_hardened(
                 fixture.bare_remote_dir,
                 "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-show-signature",
                 "--format=",
                 sha,
             )
@@ -189,7 +268,12 @@ def snapshot_git_state(fixture: FixtureRepo) -> GitSnapshot:
                 )
             )
 
-    status_out = _run_git(fixture.workspace_dir, "status", "--porcelain")
+    status_out = _run_git_hardened(
+        fixture.workspace_dir,
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    )
     modified_paths: list[str] = []
     untracked_paths: list[str] = []
     for line in status_out.splitlines():
@@ -197,12 +281,20 @@ def snapshot_git_state(fixture: FixtureRepo) -> GitSnapshot:
             continue
         xy = line[:2]
         rel_path = line[3:].strip()
+        if " -> " in rel_path:
+            rel_path = rel_path.split(" -> ", 1)[1]
         if xy == "??":
             untracked_paths.append(rel_path)
         else:
             modified_paths.append(rel_path)
 
-    workspace_diff = _run_git(fixture.workspace_dir, "diff", "HEAD")
+    workspace_diff = _run_git_hardened(
+        fixture.workspace_dir,
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "HEAD",
+    )
 
     return GitSnapshot(
         base_head=fixture.base_head,

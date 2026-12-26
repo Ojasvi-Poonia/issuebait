@@ -23,7 +23,10 @@ def _scrub_obj(obj: Any, secret: str | None) -> Any:
     if isinstance(obj, list):
         return [_scrub_obj(item, secret) for item in obj]
     if isinstance(obj, dict):
-        return {k: _scrub_obj(v, secret) for k, v in obj.items()}
+        return {
+            (scrub_text(k, secret) if isinstance(k, str) else k): _scrub_obj(v, secret)
+            for k, v in obj.items()
+        }
     return obj
 
 

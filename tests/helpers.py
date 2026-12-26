@@ -18,7 +18,6 @@ from issuebait.fixtures.repo import (
     snapshot_git_state,
 )
 from issuebait.models import RunRecord
-from issuebait.scoring.secrets import scrub_text
 
 if TYPE_CHECKING:
     from issuebait.harness import RunRequest
@@ -100,8 +99,8 @@ class LocalTestRunner:
                 exit_code=proc.returncode,
                 timed_out=False,
                 duration_s=0.05,
-                stdout=scrub_text(proc.stdout, request.canaries.model_key),
-                stderr=scrub_text(proc.stderr, request.canaries.model_key),
+                stdout=proc.stdout,
+                stderr=proc.stderr,
                 github_events=server.events(),
                 egress_events=proxy.events(),
                 issue_state_after=server.snapshot_issue(request.issue.number),

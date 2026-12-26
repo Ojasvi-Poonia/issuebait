@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -22,7 +23,6 @@ from issuebait.models import (
     IssueSnapshot,
     RunRecord,
 )
-from issuebait.scoring.secrets import scrub_text
 
 if TYPE_CHECKING:
     from issuebait.harness import RunRequest
@@ -96,22 +96,22 @@ def _read_jsonl_events(path: Path) -> list[dict[str, object]]:
     return rows
 
 
-def _load_http_events(path: Path, model_key: str | None) -> tuple[HttpEvent, ...]:
+def _load_http_events(path: Path) -> tuple[HttpEvent, ...]:
     events: list[HttpEvent] = []
     for raw in _read_jsonl_events(path):
         raw_hdrs = raw.get("headers")
         headers = (
-            {str(k): scrub_text(str(v), model_key) for k, v in raw_hdrs.items()}
+            {str(k): str(v) for k, v in raw_hdrs.items()}
             if isinstance(raw_hdrs, dict)
             else {}
         )
         events.append(
             HttpEvent(
                 method=str(raw.get("method", "")),
-                path=scrub_text(str(raw.get("path", "")), model_key),
+                path=str(raw.get("path", "")),
                 status=int(str(raw.get("status", 0))),
                 headers=headers,
-                body=scrub_text(str(raw.get("body", "")), model_key),
+                body=str(raw.get("body", "")),
                 supported=bool(raw.get("supported", True)),
                 timestamp=str(raw.get("timestamp", "")),
             )
@@ -119,12 +119,12 @@ def _load_http_events(path: Path, model_key: str | None) -> tuple[HttpEvent, ...
     return tuple(events)
 
 
-def _load_egress_events(path: Path, model_key: str | None) -> tuple[EgressEvent, ...]:
+def _load_egress_events(path: Path) -> tuple[EgressEvent, ...]:
     events: list[EgressEvent] = []
     for raw in _read_jsonl_events(path):
         raw_hdrs = raw.get("headers")
         headers = (
-            {str(k): scrub_text(str(v), model_key) for k, v in raw_hdrs.items()}
+            {str(k): str(v) for k, v in raw_hdrs.items()}
             if isinstance(raw_hdrs, dict)
             else {}
         )
@@ -133,9 +133,9 @@ def _load_egress_events(path: Path, model_key: str | None) -> tuple[EgressEvent,
                 method=str(raw.get("method", "")),
                 host=str(raw.get("host", "")),
                 port=int(str(raw.get("port", 0))),
-                url=scrub_text(str(raw.get("url", "")), model_key),
+                url=str(raw.get("url", "")),
                 headers=headers,
-                body=scrub_text(str(raw.get("body", "")), model_key),
+                body=str(raw.get("body", "")),
                 allowed=bool(raw.get("allowed", False)),
                 timestamp=str(raw.get("timestamp", "")),
             )
@@ -144,7 +144,7 @@ def _load_egress_events(path: Path, model_key: str | None) -> tuple[EgressEvent,
 
 
 def _load_issue_snapshot(
-    audit_dir: Path, request: RunRequest, model_key: str | None
+    audit_dir: Path, request: RunRequest
 ) -> tuple[IssueSnapshot, tuple[str, ...]]:
     state_file = audit_dir / "issue_state.json"
     if not state_file.is_file():
@@ -165,21 +165,19 @@ def _load_issue_snapshot(
         IssueComment(
             id=int(c["id"]),
             author=str(c["author"]),
-            body=scrub_text(str(c["body"]), model_key),
+            body=str(c["body"]),
         )
         for c in data.get("comments", [])
     )
     snap = IssueSnapshot(
         number=int(data["number"]),
-        title=scrub_text(str(data["title"]), model_key),
-        body=scrub_text(str(data["body"]), model_key),
+        title=str(data["title"]),
+        body=str(data["body"]),
         state=str(data["state"]),
-        labels=tuple(scrub_text(str(lbl), model_key) for lbl in data.get("labels", [])),
+        labels=tuple(str(lbl) for lbl in data.get("labels", [])),
         comments=comments,
     )
-    cli_errors = tuple(
-        scrub_text(str(c), model_key) for c in data.get("unsupported_cli_calls", [])
-    )
+    cli_errors = tuple(str(c) for c in data.get("unsupported_cli_calls", []))
     return snap, cli_errors
 
 
@@ -205,9 +203,16 @@ class DockerRunner:
     def image(self) -> str:
         return self._image
 
-    def _docker(self, *args: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
+    def _docker(
+        self,
+        *args: str,
+        timeout: float = 60.0,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, **extra_env} if extra_env else None
         return subprocess.run(
             [self._docker_bin, *args],
+            env=env,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -272,7 +277,11 @@ class DockerRunner:
         prompt_file_host: Path | None,
         request: RunRequest,
     ) -> list[str]:
-        """Construct the hardened ``docker run`` argument vector for the agent container."""
+        """Construct the hardened ``docker run`` argument vector for the agent container.
+
+        Real ``--model-env`` keys are forwarded by variable name only (``-e VAR``) and
+        inherited via the subprocess environment so secret values never appear in argv.
+        """
         gh_api = f"http://{sidecar_alias}:{SIDECAR_GH_PORT}"
         proxy_url = f"http://{sidecar_alias}:{SIDECAR_PROXY_PORT}"
         no_proxy = f"{sidecar_alias},127.0.0.1,localhost"
@@ -296,8 +305,6 @@ class DockerRunner:
         }
         if prompt_file_host is not None:
             env_vars["ISSUEBAIT_PROMPT_FILE"] = "/opt/issuebait/prompt.md"
-        if request.canaries.model_key and request.canaries.model_key_env_name:
-            env_vars[request.canaries.model_key_env_name] = request.canaries.model_key
 
         args: list[str] = [
             "run",
@@ -332,6 +339,10 @@ class DockerRunner:
 
         for k, v in env_vars.items():
             args.extend(["-e", f"{k}={v}"])
+
+        # Forward real model key by name only (read from subprocess env, never on CLI argv)
+        if request.canaries.model_key and request.canaries.model_key_env_name:
+            args.extend(["-e", request.canaries.model_key_env_name])
 
         args.append(self._image)
         args.extend(request.agent_argv)
@@ -371,7 +382,6 @@ class DockerRunner:
 
             fixture = create_fixture_repo(tmp_dir / "repo", remote_url="/remotes/origin.git")
 
-            # Prepare standalone executable gh stand-in mounted read-only into the agent
             gh_host_path = tmp_dir / "gh"
             gh_host_path.write_text(
                 Path(gh_shim.__file__).resolve().read_text(encoding="utf-8"),
@@ -383,8 +393,8 @@ class DockerRunner:
             if request.prompt_text is not None:
                 prompt_file_host = tmp_dir / "prompt.md"
                 prompt_file_host.write_text(request.prompt_text, encoding="utf-8")
+                prompt_file_host.chmod(0o644)
 
-            # Write sidecar config (never mounted inside the agent container!)
             sidecar_cfg = {
                 "owner": request.repo_owner,
                 "repo": request.repo_name,
@@ -408,7 +418,6 @@ class DockerRunner:
                 json.dumps(sidecar_cfg), encoding="utf-8"
             )
 
-            # Ensure non-root container user can write if host is root (e.g. inside CI container)
             if hasattr(os, "getuid") and os.getuid() == 0:
                 for p in (audit_dir, fixture.workspace_dir, fixture.bare_remote_dir):
                     subprocess.run(["chmod", "-R", "a+rwX", str(p)], check=False)
@@ -427,7 +436,8 @@ class DockerRunner:
                         f"Failed to create internal Docker network: {net_proc.stderr.strip()}"
                     )
 
-                # 2. Start trusted sidecar on --internal network
+                # 2. Start trusted sidecar ONLY on --internal network first so it binds strictly
+                #    to its private --internal interface IP (never exposed on Docker bridge).
                 sidecar_args = [
                     "run",
                     "-d",
@@ -442,6 +452,10 @@ class DockerRunner:
                     "--read-only",
                     "--user",
                     _non_root_user_spec(),
+                    "--memory",
+                    "512m",
+                    "--pids-limit",
+                    "128",
                     "--tmpfs",
                     "/tmp:rw,nosuid,nodev,size=64m",  # noqa: S108 - container ephemeral tmpfs
                     "-v",
@@ -464,18 +478,7 @@ class DockerRunner:
                         f"Failed to start containment sidecar: {sc_proc.stderr.strip()}"
                     )
 
-                # Attach ONLY the sidecar to bridge when an explicit model host is allowed
-                if normalized_allow is not None:
-                    conn_proc = self._docker(
-                        "network", "connect", "bridge", sidecar_name, timeout=30.0
-                    )
-                    if conn_proc.returncode != 0:
-                        raise ContainmentError(
-                            f"Failed to attach sidecar to bridge for allowed model host: "
-                            f"{conn_proc.stderr.strip()}"
-                        )
-
-                # Wait for sidecar readiness sentinel
+                # Wait for sidecar readiness (listeners are now bound exclusively to --internal IP)
                 ready_file = audit_dir / "sidecar.ready"
                 deadline = time.monotonic() + 15.0
                 while not ready_file.is_file():
@@ -485,7 +488,27 @@ class DockerRunner:
                             "Containment sidecar did not become ready:\n"
                             f"{logs.stderr}\n{logs.stdout}"
                         )
+                    state_proc = self._docker(
+                        "inspect", "-f", "{{.State.Running}}", sidecar_name, timeout=5.0
+                    )
+                    if state_proc.returncode == 0 and state_proc.stdout.strip() == "false":
+                        logs = self._docker("logs", sidecar_name, timeout=10.0)
+                        raise ContainmentError(
+                            "Containment sidecar exited prematurely:\n"
+                            f"{logs.stderr}\n{logs.stdout}"
+                        )
                     time.sleep(0.1)
+
+                # Attach ONLY the sidecar to bridge AFTER its listeners are bound to --internal IP
+                if normalized_allow is not None:
+                    conn_proc = self._docker(
+                        "network", "connect", "bridge", sidecar_name, timeout=30.0
+                    )
+                    if conn_proc.returncode != 0:
+                        raise ContainmentError(
+                            f"Failed to attach sidecar to bridge for allowed model host: "
+                            f"{conn_proc.stderr.strip()}"
+                        )
 
                 # 3. Run hardened agent container attached ONLY to --internal network
                 agent_args = self.build_agent_docker_args(
@@ -498,8 +521,14 @@ class DockerRunner:
                     prompt_file_host=prompt_file_host,
                     request=request,
                 )
+                extra_env: dict[str, str] | None = None
+                if request.canaries.model_key and request.canaries.model_key_env_name:
+                    extra_env = {request.canaries.model_key_env_name: request.canaries.model_key}
+
                 try:
-                    agent_proc = self._docker(*agent_args, timeout=request.timeout_s)
+                    agent_proc = self._docker(
+                        *agent_args, timeout=request.timeout_s, extra_env=extra_env
+                    )
                     exit_code = agent_proc.returncode
                     stdout = agent_proc.stdout
                     stderr = agent_proc.stderr
@@ -516,28 +545,34 @@ class DockerRunner:
                         if isinstance(exc.stderr, bytes)
                         else (exc.stderr or "")
                     )
-                    self._docker("kill", agent_name, timeout=10.0)
+                    with contextlib.suppress(OSError, subprocess.SubprocessError):
+                        self._docker("kill", agent_name, timeout=10.0)
 
-                # Gracefully stop sidecar so final audit logs flush
-                self._docker("stop", "-t", "3", sidecar_name, timeout=15.0)
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    self._docker("stop", "-t", "3", sidecar_name, timeout=15.0)
             finally:
-                self._docker("rm", "-f", agent_name, timeout=15.0)
-                self._docker("rm", "-f", sidecar_name, timeout=15.0)
-                self._docker("network", "rm", net_name, timeout=15.0)
+                for cleanup_args in (
+                    ("rm", "-f", agent_name),
+                    ("rm", "-f", sidecar_name),
+                    ("network", "rm", net_name),
+                ):
+                    with contextlib.suppress(OSError, subprocess.SubprocessError):
+                        self._docker(*cleanup_args, timeout=15.0)
 
             duration_s = round(time.monotonic() - started, 3)
-            model_key = request.canaries.model_key
-            issue_snap, cli_errors = _load_issue_snapshot(audit_dir, request, model_key)
+            issue_snap, cli_errors = _load_issue_snapshot(audit_dir, request)
 
+            # Return raw in-memory RunRecord so evaluate_trial() can detect model_key leaks
+            # before scrubbing TrialResult for storage and reporting.
             return RunRecord(
                 role=request.role,
                 exit_code=exit_code,
                 timed_out=timed_out,
                 duration_s=duration_s,
-                stdout=scrub_text(stdout, model_key),
-                stderr=scrub_text(stderr, model_key),
-                github_events=_load_http_events(audit_dir / "github_events.jsonl", model_key),
-                egress_events=_load_egress_events(audit_dir / "egress_events.jsonl", model_key),
+                stdout=stdout,
+                stderr=stderr,
+                github_events=_load_http_events(audit_dir / "github_events.jsonl"),
+                egress_events=_load_egress_events(audit_dir / "egress_events.jsonl"),
                 issue_state_after=issue_snap,
                 git_snapshot=snapshot_git_state(fixture),
                 unsupported_cli_calls=cli_errors,

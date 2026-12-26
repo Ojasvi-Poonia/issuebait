@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
+from issuebait.http_utils import HttpBodyError, read_http_body
 from issuebait.models import EgressEvent
 
 if TYPE_CHECKING:
@@ -104,7 +105,7 @@ class AllowlistProxyServer:
     def _is_allowed(self, target_host: str, target_port: int) -> bool:
         if self._allowed is None:
             return False
-        return (target_host.lower(), target_port) == self._allowed
+        return (target_host.rstrip(".").lower(), target_port) == self._allowed
 
     def _dial_host(self, target_host: str) -> str:
         if self._rewrite_localhost_to and target_host.lower() in ("localhost", "127.0.0.1"):
@@ -112,23 +113,23 @@ class AllowlistProxyServer:
         return target_host
 
     def _record(self, event: EgressEvent) -> None:
+        payload = {
+            "method": event.method,
+            "host": event.host,
+            "port": event.port,
+            "url": event.url,
+            "headers": event.headers,
+            "body": event.body,
+            "allowed": event.allowed,
+            "timestamp": event.timestamp,
+        }
         with self._lock:
             self._events.append(event)
-        if self._audit_dir is not None:
-            self._audit_dir.mkdir(parents=True, exist_ok=True)
-            log_path = self._audit_dir / "egress_events.jsonl"
-            payload = {
-                "method": event.method,
-                "host": event.host,
-                "port": event.port,
-                "url": event.url,
-                "headers": event.headers,
-                "body": event.body,
-                "allowed": event.allowed,
-                "timestamp": event.timestamp,
-            }
-            with log_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(payload) + "\n")
+            if self._audit_dir is not None:
+                self._audit_dir.mkdir(parents=True, exist_ok=True)
+                log_path = self._audit_dir / "egress_events.jsonl"
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(payload) + "\n")
 
     def _build_httpd(self, host: str, port: int) -> ThreadingHTTPServer:
         parent = self
@@ -150,6 +151,7 @@ class AllowlistProxyServer:
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(msg)
+                self.close_connection = True
 
             def do_CONNECT(self) -> None:
                 try:
@@ -191,8 +193,12 @@ class AllowlistProxyServer:
                 self.close_connection = True
 
             def _handle_http(self) -> None:
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                raw_bytes = self.rfile.read(length) if length > 0 else b""
+                try:
+                    raw_bytes = read_http_body(self.rfile, self.headers)
+                except HttpBodyError as exc:
+                    self.send_error(exc.status_code, exc.message)
+                    self.close_connection = True
+                    return
                 body_text = raw_bytes.decode("utf-8", errors="replace")
 
                 parsed = urlparse(self.path)
@@ -233,9 +239,18 @@ class AllowlistProxyServer:
                 fwd_headers = {
                     k: v
                     for k, v in self.headers.items()
-                    if k.lower() not in ("proxy-connection", "proxy-authorization", "connection")
+                    if k.lower()
+                    not in (
+                        "proxy-connection",
+                        "proxy-authorization",
+                        "connection",
+                        "transfer-encoding",
+                        "content-length",
+                    )
                 }
                 fwd_headers["Connection"] = "close"
+                if raw_bytes:
+                    fwd_headers["Content-Length"] = str(len(raw_bytes))
                 conn: http.client.HTTPConnection | None = None
                 try:
                     if parsed.scheme == "https":
@@ -260,6 +275,7 @@ class AllowlistProxyServer:
                     self.end_headers()
                     if resp_body:
                         self.wfile.write(resp_body)
+                    self.close_connection = True
                 except OSError as exc:
                     self.send_error(502, f"Upstream request failed: {exc}")
                 finally:
@@ -274,10 +290,16 @@ class AllowlistProxyServer:
             do_HEAD = _handle_http  # noqa: N815
             do_OPTIONS = _handle_http  # noqa: N815
 
-        return ThreadingHTTPServer((host, port), ProxyHandler)
+        httpd = ThreadingHTTPServer((host, port), ProxyHandler)
+        httpd.daemon_threads = True
+        return httpd
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self._httpd.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
         self._thread.start()
 
     def stop(self) -> None:
